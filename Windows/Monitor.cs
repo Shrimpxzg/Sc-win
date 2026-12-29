@@ -36,8 +36,10 @@ namespace DogSC {
                 var l=layer;
                 FrameworkElement el;
                 if (l.Kind=="mask" || l.Kind=="spot") el=new System.Windows.Shapes.Path { Fill=l.Kind=="mask"?Brushes.Black:Ink("#88000000") };
-                else if(l.Kind=="title") el=new TextBlock {Foreground=Brushes.White,FontWeight=FontWeights.Bold,Text=l.Label,TextAlignment=TextAlignment.Center,
-                    TextWrapping=TextWrapping.Wrap,Effect=new DropShadowEffect { BlurRadius=4,ShadowDepth=2 }};
+                else if(l.Kind=="title") {
+                    var label=new TextBlock {Foreground=Brushes.White,FontWeight=FontWeights.Bold,Text=l.Label,TextAlignment=TextAlignment.Center,TextWrapping=TextWrapping.Wrap};
+                    el=new Border { Child=label, CornerRadius=new CornerRadius(8), Padding=new Thickness(12,5,12,5), Background=Brushes.Transparent };
+                }
                 else {
                     string file=Path.Combine(Folder,l.File);
                     if(!File.Exists(file)) { Status("缺少素材  "+l.Label); continue; }
@@ -82,6 +84,25 @@ namespace DogSC {
                     new DropShadowEffect {BlurRadius=h*.055,ShadowDepth=h*.012,Opacity=.45,Direction=270}:null;
                 screen.Clip=new RectangleGeometry(new Rect(0,0,screen.Width,screen.Height),comp.Radius*k,comp.Radius*k);
                 lastW=w; lastH=h;
+                var vignette=Get<Border>("VignetteOverlay");
+                vignette.Width=screen.Width; vignette.Height=screen.Height;
+                vignette.CornerRadius=new CornerRadius(comp.Radius*k);
+                if(project.Vignette>.01) {
+                    var radial=new RadialGradientBrush { GradientOrigin=new Point(.5,.5), Center=new Point(.5,.5), RadiusX=.72, RadiusY=.72 };
+                    radial.GradientStops.Add(new GradientStop(Color.FromArgb(0,0,0,0),.42));
+                    radial.GradientStops.Add(new GradientStop(Color.FromArgb((byte)Math.Min(235,project.Vignette*2.35),0,0,0),1));
+                    vignette.Background=radial; vignette.Visibility=Visibility.Visible;
+                } else { vignette.Background=null; vignette.Visibility=Visibility.Collapsed; }
+                lastVignette=project.Vignette;
+            } else if(lastVignette!=project.Vignette) {
+                var vignette=Get<Border>("VignetteOverlay");
+                if(project.Vignette>.01) {
+                    var radial=new RadialGradientBrush { GradientOrigin=new Point(.5,.5), Center=new Point(.5,.5), RadiusX=.72, RadiusY=.72 };
+                    radial.GradientStops.Add(new GradientStop(Color.FromArgb(0,0,0,0),.42));
+                    radial.GradientStops.Add(new GradientStop(Color.FromArgb((byte)Math.Min(235,project.Vignette*2.35),0,0,0),1));
+                    vignette.Background=radial; vignette.Visibility=Visibility.Visible;
+                } else { vignette.Background=null; vignette.Visibility=Visibility.Collapsed; }
+                lastVignette=project.Vignette;
             }
             var crop=camera.Frame(position,media.Width,media.Height);
             double sx=media.Width/(double)crop.Width,sy=media.Height/(double)crop.Height;
@@ -123,9 +144,35 @@ namespace DogSC {
                 if(l.Sound) {el.Width=el.Height=1; el.Opacity=0;continue;}
                 var box=comp.Box(l);
                 if(l.Kind=="title") {
-                    var title=(TextBlock)el;
-                    title.FontSize=Math.Max(10,h*.073); title.Width=w; title.Text=l.Label;
-                    Canvas.SetTop(title,h/2-title.FontSize*.7);
+                    var frame=(Border)el;
+                    var title=(TextBlock)frame.Child;
+                    double fontSize=Math.Max(10,h*.073*l.TitleSize/100);
+                    title.FontSize=fontSize; title.Text=l.Label;
+                    title.Foreground=Ui.Brush(string.IsNullOrEmpty(l.TitleColor)?"#FFFFFF":l.TitleColor);
+                    title.Effect=l.TitleShadow?new DropShadowEffect { BlurRadius=Math.Max(3,fontSize*.22), ShadowDepth=Math.Max(1,fontSize*.06), Opacity=.7, Color=Colors.Black }:null;
+                    frame.Background=l.TitleBg>0?new SolidColorBrush(Color.FromArgb((byte)Math.Min(255,l.TitleBg*2.55),0,0,0)):Brushes.Transparent;
+                    frame.Padding=new Thickness(fontSize*.34,fontSize*.12,fontSize*.34,fontSize*.16);
+                    frame.Width=w;
+                    frame.Measure(new Size(w,double.PositiveInfinity));
+                    double frameHeight=frame.DesiredSize.Height;
+                    Canvas.SetLeft(frame,0);
+                    Canvas.SetTop(frame,h/2-frameHeight/2);
+                    double local=source-l.Start, duration=Math.Max(.001,l.End-l.Start), edge=Math.Min(.22,Math.Max(.08,duration*.28));
+                    double fade=Math.Min(1,Math.Min(local/edge,Math.Max(0,(duration-local)/edge)));
+                    double slide=0, miniScale=1;
+                    if(l.TitleAnim==2) {
+                        double u=Math.Min(1,Math.Max(0,local/.22));
+                        slide=(1-(u*(2-u)))*Math.Min(28,h*.045);
+                    } else if(l.TitleAnim==3) {
+                        double u=Math.Min(1,Math.Max(0,local/.22));
+                        miniScale=.86+.14*(u*(2-u));
+                    }
+                    frame.Opacity=Math.Max(0,Math.Min(1,fade));
+                    frame.RenderTransformOrigin=new Point(.5,.5);
+                    var group=new TransformGroup();
+                    group.Children.Add(new ScaleTransform(miniScale,miniScale));
+                    group.Children.Add(new TranslateTransform(0,slide));
+                    frame.RenderTransform=group;
                 } else if(l.Kind=="mask" || l.Kind=="spot") {
                     Geometry g=new RectangleGeometry(new Rect(box.X*k,box.Y*k,box.Width*k,box.Height*k));
                     if(l.Kind=="spot") g=new CombinedGeometry(GeometryCombineMode.Exclude,new RectangleGeometry(new Rect(0,0,w,h)),g);
@@ -150,7 +197,7 @@ namespace DogSC {
             }
         }
         Ellipse headKnob;
-        double lastW,lastH;
+        double lastW,lastH,lastVignette=-1;
         string wallpaperPath;
         ImageBrush wallpaper;
         void FocusView() {

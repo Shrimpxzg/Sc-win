@@ -267,6 +267,7 @@ namespace DogSC {
             } else if(tab==4) {
                 Slide("边距  %",project.Margin,0,24,1,x=>project.Margin=x);
                 Slide("圆角  %",project.Radius,0,20,.5,x=>project.Radius=x);
+                Slide("暗角  %",project.Vignette,0,100,1,x=>project.Vignette=x);
                 Switch("投影",project.Shadow,x=>project.Shadow=x);
                 Switch("水平镜像",project.Flip,x=>project.Flip=x);
                 if(pointers!=null && pointers.Available) {
@@ -283,7 +284,17 @@ namespace DogSC {
             } else if(selection!=null) {
                 var l=selection;
                 Text("InspectorName",l.Label);
-                if(l.Kind=="title") EditField("标题内容",l.Label,x=>l.Label=x);
+                if(l.Kind=="title") {
+                    EditField("标题内容",l.Label,x=>l.Label=x);
+                    Slide("字号  %",l.TitleSize,50,200,1,x=>l.TitleSize=x);
+                    string[] colorNames={"白色","米金","黑色","浅蓝","暖橘","草绿"};
+                    string[] colors={"#FFFFFF","#F5E4C3","#111111","#8FC7FF","#FFB46B","#9BE3B0"};
+                    int colorIndex=Array.FindIndex(colors,c=>string.Equals(c,l.TitleColor,StringComparison.OrdinalIgnoreCase));
+                    Choice(props,"文字颜色",colorNames,Math.Max(0,colorIndex),i=>l.TitleColor=colors[i]);
+                    Slide("底框  %",l.TitleBg,0,100,1,x=>l.TitleBg=x);
+                    Switch("文字阴影",l.TitleShadow,x=>l.TitleShadow=x);
+                    Choice(props,"入场动效",new[]{"无","淡入淡出","上滑淡入","缩放入场"},l.TitleAnim,i=>l.TitleAnim=i);
+                }
                 if(l.Sound) Slide("轨道音量  %",l.Volume*100,0,100,1,x=>l.Volume=x/100);
                 else if(l.Kind!="title") {
                     Slide("宽度  %",l.Size*100,3,100,1,x=>l.Size=x/100);

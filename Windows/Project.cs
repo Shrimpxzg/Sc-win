@@ -45,6 +45,10 @@ namespace DogSC {
         public double X=.68, Y=.65, Size=.28, Aspect=1.77778, Volume=1, Offset;
         public bool Hidden, Mirror;
         public int Shape;
+        public double TitleSize=100, TitleBg;
+        public string TitleColor="#FFFFFF";
+        public bool TitleShadow=true;
+        public int TitleAnim;
         public bool Sound { get { return Kind=="audio"; } }
         public bool Valid() {
             return (Kind=="mask" || Kind=="title" || Kind=="spot" || ((Sound || Kind=="video" || Kind=="image") && Asset.Safe(File)))
@@ -59,6 +63,7 @@ namespace DogSC {
         public int Shape, Theme;
         public string Wallpaper;
         public double Margin, Radius, Volume=1, CaptionSize=4.4, CaptionBottom=6, CaptionOpacity=78;
+        public double Vignette;
         public bool Shadow=true, Bilingual=true, Flip, Pointer, Smooth=true, HideIdle;
         public double PointerSize=1.25, PointerDelay;
         public int Feedback=1;
@@ -88,12 +93,19 @@ namespace DogSC {
                 if (p.ZoomEnter <= 0) p.ZoomEnter = .7;
                 if (p.ZoomExit <= 0) p.ZoomExit = .7;
                 if (p.Easing < 0 || p.Easing > 4) p.Easing = 4;
+                if (p.Vignette < 0 || p.Vignette > 100) p.Vignette = 0;
+                if (p.Layers != null) foreach (var layer in p.Layers) {
+                    if (layer == null) continue;
+                    if (layer.TitleSize <= 0) layer.TitleSize = 100;
+                    if (string.IsNullOrEmpty(layer.TitleColor)) layer.TitleColor = "#FFFFFF";
+                }
             }
             double last = duration;
             if (p == null || (p.Version != 1 && p.Version != 2) || (p.Fps != 30 && p.Fps != 60) || !(p.Zoom >= 1 && p.Zoom <= 3)
                 || p.Layers==null || p.Layers.Any(x=>x==null || !x.Valid()) || p.Assets==null
                 || !(p.PointerSize>=.25 && p.PointerSize<=4 && p.PointerDelay>=-1 && p.PointerDelay<=1) || p.Feedback<0 || p.Feedback>4
                 || p.Easing<0 || p.Easing>4 || !(p.ZoomEnter>=.05 && p.ZoomEnter<=3) || !(p.ZoomExit>=.05 && p.ZoomExit<=3)
+                || !(p.Vignette>=0 && p.Vignette<=100)
                 || !new[]{0,30,60}.Contains(p.ExportRate) || !new[]{0,1080,1440,2160}.Contains(p.ExportHeight)
                 || (p.Wallpaper!=null && !Asset.Safe(p.Wallpaper)) || p.Theme<0 || p.Theme>4 || p.Shape<0 || p.Shape>5 || !(p.Margin>=0 && p.Margin<=24 && p.Radius>=0 && p.Radius<=20 && p.Volume>=0 && p.Volume<=2)
                 || !(p.CaptionSize>=2 && p.CaptionSize<=10 && p.CaptionBottom>=0 && p.CaptionBottom<=45 && p.CaptionOpacity>=0 && p.CaptionOpacity<=100)

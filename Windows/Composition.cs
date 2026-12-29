@@ -162,7 +162,7 @@ namespace DogSC {
             if (camera.WriteCommands(Path.Combine(work,"zoom.txt"),p,main.Width,main.Height))
                 filters+=",sendcmd=f=zoom.txt,crop="+main.Width+":"+main.Height+":0:0";
             var f=Canvas.Frame;
-            v=Add(v+"null"+filters+",scale="+f.Width+":"+f.Height+":flags=bicubic,setsar=1"+(p.Flip?",hflip":""));
+            v=Add(v+"null"+filters+",scale="+f.Width+":"+f.Height+":flags=bicubic,setsar=1"+(p.Flip?",hflip":"")+VignetteFilter(p));
             if (f.Width!=Canvas.W || f.Height!=Canvas.H || Canvas.Radius>0) {
                 string path=Path.Combine(work,"frame.png");
                 Canvas.Backdrop(p,path,folder);
@@ -172,6 +172,12 @@ namespace DogSC {
                 v=Add(v+"ass=cursor.ass");
             return v;
         }
+        static string VignetteFilter(Project p) {
+            if(p.Vignette<=0.01) return "";
+            double angle=0.15+p.Vignette/100.0*1.15;
+            return ",vignette=angle="+N(angle);
+        }
+        class TitleRun { public Caption Run; public Layer Style; }
         string DrawLayer(string video,Layer l,double start,double length,double skip,double rate) {
             string on=":enable='between(t,"+N(start)+","+N(start+length-0.00001)+")'";
             var r=Canvas.Box(l);
@@ -199,14 +205,14 @@ namespace DogSC {
         }
         public string Build(bool audioOnly) {
             string v=Primary(audioOnly);
-            var titles=new List<Caption>();
+            var titles=new List<TitleRun>();
             foreach(var l in p.Layers.Where(l=>!l.Hidden && (l.Sound?Audio:!audioOnly))) {
                 double t=0;
                 foreach(var clip in p.Clips) {
                     double a=Math.Max(l.Start,clip.Start),b=Math.Min(l.End,clip.End);
                     if (b>a) {
                         double begin=t+clip.At(a),len=(b-a)/clip.Speed;
-                        if (l.Kind=="title") titles.Add(new Caption {Start=begin,End=begin+len,Text=l.Label});
+                        if (l.Kind=="title") titles.Add(new TitleRun {Run=new Caption {Start=begin,End=begin+len,Text=l.Label},Style=l});
                         else v=DrawLayer(v,l,begin,len,l.Offset+a-l.Start,clip.Speed);
                     }
                     t+=clip.Length;
@@ -227,7 +233,7 @@ namespace DogSC {
             return files+" -/filter_complex graph.txt ";
         }
         static string AssTime(double sec) { return TimeSpan.FromSeconds(sec).ToString(@"h\:mm\:ss\.ff"); }
-        bool WriteSubtitles(List<Caption> titles) {
+        bool WriteSubtitles(List<TitleRun> titles) {
             if (titles.Count==0 && p.Captions.Count==0) return false;
             string alpha=((int)(255*(1-p.CaptionOpacity/100))).ToString("X2");
             int size=(int)Math.Round(Canvas.H*p.CaptionSize*.012);
@@ -235,6 +241,7 @@ namespace DogSC {
             data.AppendLine("Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding");
             data.AppendLine("Style: Sub,Microsoft YaHei,"+size+",&H00FFFFFF,&H00FFFFFF,&H"+alpha+"000000,&H00000000,0,0,0,0,100,100,0,0,3,2,0,2,10,10,"+(int)(Canvas.H*p.CaptionBottom/100)+",1");
             data.AppendLine("Style: Title,Microsoft YaHei,"+(int)(Canvas.H*.085)+",&H00FFFFFF,&H00FFFFFF,&H60000000,&H50000000,-1,0,0,0,100,100,0,0,1,2,1,5,10,10,0,1");
+            data.AppendLine("Style: TitleBox,Microsoft YaHei,"+(int)(Canvas.H*.085)+",&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,8,0,5,10,10,0,1");
             data.AppendLine("[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text");
             Action<Caption,string> write=(c,style)=>{
                 string text=c.Text.Replace("\r","").Replace("{","｛").Replace("}","｝").Replace("\\","＼");
@@ -242,7 +249,29 @@ namespace DogSC {
                 data.AppendLine("Dialogue: 0,"+AssTime(c.Start)+","+AssTime(c.End)+","+style+",,0,0,0,,"+text.Replace("\n","\\N"));
             };
             foreach(var c in p.MapCaptions(false,p.Captions)) write(c,"Sub");
-            foreach(var t in titles) write(t,"Title");
+            foreach(var t in titles) {
+                var l=t.Style; var c=t.Run;
+                string text=c.Text.Replace("\r","").Replace("{","｛").Replace("}","｝").Replace("\\","＼");
+                if(!p.Bilingual) text=text.Split('\n')[0];
+                string hex=l.TitleColor??"#FFFFFF";
+                string bgr="&H"+hex.Substring(5,2)+hex.Substring(3,2)+hex.Substring(1,2)+"&";
+                int fontPx=(int)Math.Round(Canvas.H*.085*l.TitleSize/100.0);
+                var tags=new StringBuilder();
+                const int animMs=220;
+                if(l.TitleAnim==2) {
+                    double offset=Canvas.H*.045;
+                    tags.Append("\\an5\\move("+(Canvas.W/2)+","+Math.Round(Canvas.H/2+offset)+","+(Canvas.W/2)+","+(Canvas.H/2)+",0,"+animMs+")");
+                } else tags.Append("\\an5\\pos("+(Canvas.W/2)+","+(Canvas.H/2)+")");
+                tags.Append("\\fs"+fontPx+"\\c"+bgr);
+                if(l.TitleBg>0) {
+                    string boxAlpha=((int)Math.Round(255*(1-l.TitleBg/100.0))).ToString("X2");
+                    tags.Append("\\3c&H000000&\\3a&H"+boxAlpha+"&\\bord"+Math.Max(6,(int)(fontPx*.2)));
+                } else tags.Append("\\3c&H000000&\\bord"+Math.Max(2,(int)(fontPx*.045)));
+                if(!l.TitleShadow || l.TitleBg>0) tags.Append("\\shad0");
+                if(l.TitleAnim==1 || l.TitleAnim==2) tags.Append("\\fad("+animMs+","+animMs+")");
+                else if(l.TitleAnim==3) tags.Append("\\fscx86\\fscy86\\t(0,"+animMs+",\\fscx100\\fscy100)\\fad("+animMs+","+animMs+")");
+                data.AppendLine("Dialogue: 0,"+AssTime(c.Start)+","+AssTime(c.End)+","+(l.TitleBg>0?"TitleBox":"Title")+",,0,0,0,{"+tags+"}"+text.Replace("\n","\\N"));
+            }
             File.WriteAllText(Path.Combine(work,"words.ass"),data.ToString(),new UTF8Encoding(true));
             return true;
         }

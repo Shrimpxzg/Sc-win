@@ -1098,6 +1098,7 @@
                   <Grid x:Name="Screen" ClipToBounds="True" HorizontalAlignment="Center" VerticalAlignment="Center" Background="#111111">
                     <MediaElement x:Name="Player" LoadedBehavior="Manual" UnloadedBehavior="Manual" ScrubbingEnabled="True" Stretch="Fill" Volume="1"/>
                   </Grid>
+                  <Border x:Name="VignetteOverlay" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
                   <Canvas x:Name="PointerPlane" IsHitTestVisible="False" ClipToBounds="True">
                     <Ellipse x:Name="Pulse" Stroke="#3094FF" Visibility="Collapsed"/>
                     <Path x:Name="Arrow" Fill="Black" Stroke="White" StrokeThickness=".055" Data="M 0,0 L 0,.85 .2,.66 .36,1 .5,.93 .33,.59 .68,.59 Z" Visibility="Collapsed"/>

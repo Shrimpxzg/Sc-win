@@ -184,7 +184,7 @@ namespace DogSC {
             montage.Layers.Add(new Layer {Kind="image",File="logo.png",Label="图标",Start=1,End=2,X=.1,Y=.1});
             montage.Layers.Add(new Layer {Kind="video",File="piece.mp4",Label="摄像头",Start=1,End=3,Mirror=true});
             montage.Layers.Add(new Layer {Kind="audio",File="music.m4a",Label="配乐",Start=1,End=2.2,Volume=.5});
-            montage.Layers.Add(new Layer {Kind="title",Label="DogSC",Start=1,End=1.8});
+            montage.Layers.Add(new Layer {Kind="title",Label="DogSC",Start=1,End=1.8,TitleSize=118,TitleColor="#FFE29A"});
             montage.Layers.Add(new Layer {Kind="mask",Label="遮挡",Start=1,End=2,X=.4,Y=.1});
             montage.Layers.Add(new Layer {Kind="spot",Label="聚光",Start=2.2,End=2.8});
             montage.Captions.Add(new Caption {Text="剪辑验证\nWindows",Start=1,End=2});
@@ -205,6 +205,19 @@ namespace DogSC {
             string song=Path.Combine(dir,"music-out.m4a");
             video.Export(montage,song,false,false,CancellationToken.None,null);
             Assert(Math.Abs(AudioDuration(song)-6)<.06,"mixed M4A duration");
+            string fxDir=Directory.CreateDirectory(Path.Combine(dir,"效果")).FullName;
+            Media.Run("-f lavfi -i color=c=white:s=320x180:r=30:d=2 -c:v libx264 -pix_fmt yuv420p plain.mp4",fxDir);
+            var fxMedia=Media.Import(Path.Combine(fxDir,"plain.mp4"),fxDir,30,null);
+            var fx=new Project{Fps=30,Vignette=85};
+            fx.Clips.Add(new Clip(0,fxMedia.Duration));
+            fx.Layers.Add(new Layer{Kind="title",Label="标题",Start=0,End=2,TitleSize=150,TitleColor="#FFCC33",TitleBg=35,TitleShadow=false,TitleAnim=1});
+            fxMedia.Export(fx,Path.Combine(fxDir,"fx.mp4"),false,false,CancellationToken.None,null);
+            Assert(Math.Abs(Media.Probe(Path.Combine(fxDir,"fx.mp4")).Duration-2)<.08,"vignette and styled animated title export");
+            Media.Run("-ss 1 -i fx.mp4 -frames:v 1 fx.png",fxDir);
+            using(var frame=new System.Drawing.Bitmap(Path.Combine(fxDir,"fx.png"))) {
+                Func<int,int,int> lum=(x,y)=>{var px=frame.GetPixel(x,y);return (px.R+px.G+px.B)/3;};
+                Assert(lum(2,2)<lum(160,20)-25 && lum(160,90)<240,"vignette corners and title styling pixels");
+            }
             Media.Run("-f lavfi -i sine=frequency=550:duration=1 -af apad=pad_dur=1.6 -ar 16000 -ac 1 speech.wav",dir);
             var ranges=KeepRanges(old,SpeechIntervals(Path.Combine(dir,"speech.wav"),2.6));
             Assert(ranges.Count>0 && ranges[0].Length<1.3,"local silence detection");
