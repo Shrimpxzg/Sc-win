@@ -66,6 +66,13 @@ namespace DogSC {
     public class ZoomShot {
         public double Start, End, X=.5, Y=.5, Scale=1.6, Enter=.5, Exit=.5;
         public int Easing=4;
+        internal ZoomShot InRange(double offset,double length) {
+            double start=Math.Max(0,Start-offset),end=Math.Min(length,End-offset);
+            if(end-start<=.01) return null;
+            var copy=(ZoomShot)MemberwiseClone();
+            copy.Start=start; copy.End=end;
+            return copy;
+        }
         public bool Valid() {
             return Start>=0 && End>Start+.01 && End-Start<=60 && X>=0 && X<=1 && Y>=0 && Y<=1 && Scale>=1 && Scale<=3
                 && Enter>=.05 && Enter<=2 && Exit>=.05 && Exit<=2 && Easing>=0 && Easing<=4;
@@ -200,20 +207,21 @@ namespace DogSC {
             return p;
         }
 
-        public Project ExportCopy(int segment) {
-            var copy=Clone();
-            if(segment>=0) {
-                double offset=Offset(segment);
-                var clip=copy.Clips[segment];
-                copy.Clips=new List<Clip>{clip};
-                foreach(var shot in copy.Shots) {
-                    shot.Start=Math.Max(0,shot.Start-offset);
-                    shot.End=Math.Min(clip.Length,shot.End-offset);
-                }
-                copy.Shots.RemoveAll(s=>s.End-s.Start<=.01);
+        // Read-only view for the export dialog. Only the render job needs a deep copy.
+        internal Project ExportView(int segment) {
+            if(segment<0) return this;
+            var view=(Project)MemberwiseClone();
+            var clip=Clips[segment];
+            view.Clips=new List<Clip>{clip};
+            double offset=Offset(segment);
+            view.Shots=new List<ZoomShot>();
+            foreach(var shot in Shots) {
+                var part=shot.InRange(offset,clip.Length);
+                if(part!=null) view.Shots.Add(part);
             }
-            return copy;
+            return view;
         }
+        public Project ExportCopy(int segment) { return ExportView(segment).Clone(); }
 
         public void Save(string file) { WriteSnapshot(file,Json().Serialize(this)); }
         internal static void WriteSnapshot(string file,string snapshot) {

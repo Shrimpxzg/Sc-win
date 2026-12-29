@@ -17,14 +17,15 @@ namespace DogSC {
             new[]{"#0F335D","#050E26"}, new[]{"#B1BDEB","#625595"}, new[]{"#D2ECE4","#42857A"},
             new[]{"#FFF2D8","#D68B66"}, new[]{"#FFFFFF","#E5E8EF"}
         };
-        public Composition(Project p,Media m,bool hd) {
+        public Composition(Project p,Media m,bool hd) : this(p,m,hd,p.ExportHeight) { }
+        public Composition(Project p,Media m,bool hd,int height) {
             double w=p.CropW_Pixels(m.Width),h=p.CropH_Pixels(m.Height);
             double ratio = new[]{w/h,16.0/9,9.0/16,1,4.0/3,2.39}[p.Shape];
             if (p.Shape!=0) {
                 double side=Math.Max(w,h);
                 w=ratio>=1?side:side*ratio; h=w/ratio;
             }
-            double limit=p.ExportHeight>0?Math.Min((p.ExportHeight*16.0/9)/Math.Max(w,h),p.ExportHeight/Math.Min(w,h)):hd ? Math.Min(1,Math.Min(1920/w,1080/h)) : 1;
+            double limit=height>0?Math.Min((height*16.0/9)/Math.Max(w,h),height/Math.Min(w,h)):hd ? Math.Min(1,Math.Min(1920/w,1080/h)) : 1;
             W=Even(w*limit); H=Even(h*limit);
             double fit=Math.Min(W/w,H/h)*(1-p.Margin/50);
             int fw=Even(w*fit), fh=Even(h*fit);
@@ -219,12 +220,21 @@ namespace DogSC {
         public bool Audio;
         readonly AutoZoom plan;
         readonly PointerTrack pointers;
-        public RenderGraph(Media m,Project edit,string dir,bool hd) {
+        readonly bool audioOnly;
+        public RenderGraph(Media m,Project edit,string dir,bool hd,bool audioOnly) {
             p=edit; main=m; work=dir; folder=Path.GetDirectoryName(m.PathName);
+            this.audioOnly=audioOnly;
             Canvas=new Composition(p,m,hd);
-            bool follow=p.Follow && p.Zoom>1.0001 && p.Clicks.Count>0;
-            if(p.Pointer || follow) pointers=new PointerTrack(folder);
-            plan=new AutoZoom(p,follow?pointers.MoveTimes():null);
+            // M4A needs motion timing only for zoom sounds, never for drawing a cursor.
+            if(!audioOnly || p.ZoomSound>0) {
+                bool follow=p.Follow && p.Zoom>1.0001 && p.Clicks.Count>0;
+                if((!audioOnly && p.Pointer) || follow) pointers=new PointerTrack(folder);
+                plan=new AutoZoom(p,follow?pointers.MoveTimes():null);
+            }
+            if(audioOnly) {
+                Audio=ExportOptions.HasSound(p,m.Audio,plan);
+                return;
+            }
             bool fx=!p.Mute && ((p.ClickSound>0 && p.Clicks.Any(c=>p.Output(c.time)>=0)) || (p.ZoomSound>0 && plan.Spans.Count>0));
             Audio=p.HasAudio(m.Audio) || fx;
         }
@@ -248,7 +258,7 @@ namespace DogSC {
             if (speed>2) return ",atempo=2,atempo="+N(speed/2);
             return ",atempo="+N(speed);
         }
-        string Primary(bool audioOnly) {
+        string Primary() {
             int fps=p.Fps;
             var video=new List<string>();
             var audio=new List<string>();
@@ -386,8 +396,10 @@ namespace DogSC {
                 }
             }
         }
-        public string Build(bool audioOnly) {
-            string v=Primary(audioOnly);
+        public string Build() {
+            if(audioOnly && !Audio)
+                throw new InvalidOperationException(Loc.T(ExportOptions.NoAudio));
+            string v=Primary();
             if (Audio && !p.Mute) AddEffects();
             var titles=new List<TitleRun>();
             foreach(var l in p.Layers.Where(l=>!l.Hidden && (l.Sound?Audio:!audioOnly))) {
@@ -411,8 +423,7 @@ namespace DogSC {
                 if (sounds.Count==0) sounds.Add(Add("anullsrc=r=48000:cl=stereo,atrim=duration="+N(p.Duration)));
                 string mix=Add(string.Concat(sounds)+"amix=inputs="+sounds.Count+":duration=longest:normalize=0,alimiter=limit=0.97:latency=1,apad,atrim=duration="+N(p.Duration));
                 files.Append(" -map "+Media.Q(mix)+" -c:a aac -b:a 192k -ac 2");
-            } else if (audioOnly) throw new InvalidOperationException("没有可导出的音频，请检查音轨和静音设置。");
-            else files.Append(" -an");
+            } else files.Append(" -an");
             File.WriteAllText(Path.Combine(work,"graph.txt"),graph.ToString(),new UTF8Encoding(false));
             return files+" -/filter_complex graph.txt ";
         }

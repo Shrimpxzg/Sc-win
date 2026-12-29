@@ -1309,9 +1309,15 @@
         <Border x:Name="ExportDialog" Visibility="Collapsed" Background="#66131416">
           <Border Width="532" HorizontalAlignment="Center" VerticalAlignment="Center" Background="#FFFFFF" CornerRadius="18" Padding="24,22,24,20">
             <Border.Effect><DropShadowEffect BlurRadius="40" ShadowDepth="8" Direction="270" Opacity="0.24" Color="#000000"/></Border.Effect>
-            <StackPanel>
-              <TextBlock Text="导出成片" FontSize="18" FontWeight="SemiBold"/>
-              <TextBlock x:Name="ExportSub" Foreground="#8A8B90" FontSize="12" Margin="0,5,0,0" Text="选择画质与保存位置，导出过程中可以随时取消。"/>
+            <Grid KeyboardNavigation.TabNavigation="Cycle">
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <StackPanel>
+                <TextBlock Text="导出成片" FontSize="18" FontWeight="SemiBold"/>
+                <TextBlock x:Name="ExSummary" Foreground="{StaticResource InkSoft}" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                <TextBlock x:Name="ExportSub" Foreground="#884D14" FontSize="13" Margin="0,5,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+              </StackPanel>
+              <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+              <StackPanel>
               <TextBlock Text="格式" FontSize="12.5" FontWeight="SemiBold" Foreground="#55565B" Margin="0,18,0,8"/>
               <UniformGrid Columns="3">
                 <Button x:Name="ExCodec0" Content="MP4 · H.264" Style="{StaticResource Chip}" Margin="0,0,7,0"/>
@@ -1319,27 +1325,29 @@
                 <Button x:Name="ExCodec2" Content="M4A · 音频" Style="{StaticResource Chip}"/>
               </UniformGrid>
               <TextBlock Text="分辨率" FontSize="12.5" FontWeight="SemiBold" Foreground="#55565B" Margin="0,16,0,8"/>
-              <UniformGrid Columns="4">
+              <UniformGrid x:Name="ExSizes" Columns="4">
                 <Button x:Name="ExSize0" Content="原始尺寸" Style="{StaticResource Chip}" Margin="0,0,7,0"/>
                 <Button x:Name="ExSize1" Content="1080p" Style="{StaticResource Chip}" Margin="0,0,7,0"/>
                 <Button x:Name="ExSize2" Content="1440p" Style="{StaticResource Chip}" Margin="0,0,7,0"/>
                 <Button x:Name="ExSize3" Content="4K" Style="{StaticResource Chip}"/>
               </UniformGrid>
               <TextBlock Text="帧率" FontSize="12.5" FontWeight="SemiBold" Foreground="#55565B" Margin="0,16,0,8"/>
-              <UniformGrid Columns="3">
+              <UniformGrid x:Name="ExRates" Columns="3">
                 <Button x:Name="ExRate0" Content="保持原始帧率" Style="{StaticResource Chip}" Margin="0,0,7,0"/>
                 <Button x:Name="ExRate1" Content="30 FPS" Style="{StaticResource Chip}" Margin="0,0,7,0"/>
                 <Button x:Name="ExRate2" Content="60 FPS" Style="{StaticResource Chip}"/>
               </UniformGrid>
               <CheckBox x:Name="ExSegment" Content="仅导出当前片段" Style="{StaticResource Switch}" Margin="0,16,0,0"/>
               <CheckBox x:Name="ExHardware" Content="硬件加速编码（NVENC / QSV / AMF，可用时）" Style="{StaticResource Switch}" Margin="0,2,0,0"/>
-              <TextBlock Text="保存位置" FontSize="12.5" FontWeight="SemiBold" Foreground="#55565B" Margin="0,10,0,8"/>
+              <TextBlock x:Name="ExPathLabel" Text="保存位置" FontSize="12.5" FontWeight="SemiBold" Foreground="#55565B" Margin="0,10,0,8"/>
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <TextBox x:Name="ExportPath"/>
+                <TextBox x:Name="ExportPath" AutomationProperties.LabeledBy="{Binding ElementName=ExPathLabel}"/>
                 <Button x:Name="ExBrowse" Grid.Column="1" Content="更改" Style="{StaticResource Btn}" Margin="8,0,0,0"/>
               </Grid>
-              <DockPanel Margin="0,22,0,0" LastChildFill="False">
+              </StackPanel>
+              </ScrollViewer>
+              <DockPanel Grid.Row="2" Margin="0,22,0,0" LastChildFill="False">
                 <Button x:Name="ExConfirm" DockPanel.Dock="Right" Style="{StaticResource BtnPrimary}" Padding="18,0,18,0">
                   <StackPanel Orientation="Horizontal">
                     <Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Style="{StaticResource Ico}" Data="{StaticResource G_Export}"/></Canvas></Viewbox>
@@ -1348,7 +1356,7 @@
                 </Button>
                 <Button x:Name="ExCancel" DockPanel.Dock="Right" Content="取消" Style="{StaticResource BtnGhost}" Margin="0,0,6,0"/>
               </DockPanel>
-            </StackPanel>
+            </Grid>
           </Border>
         </Border>
       </Grid>

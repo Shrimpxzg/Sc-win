@@ -62,6 +62,44 @@ namespace DogSC {
             enumerateInputs=original; createPreview=preview;
             settingsData.CameraId=settingsData.CameraName=settingsData.MicId=settingsData.MicName=null; SaveInputs();
         }
+        void TestExportOptions(string dir) {
+            var saved=project; int clip=active, codec=exCodec, size=exSize, rate=exRate;
+            bool segment=exSegment;
+            try {
+                project=new Project{Mute=true,Shape=2,Volume=0};
+                project.Clips.Add(new Clip(0,1));
+                project.Clips.Add(new Clip(1,3){Speed=2});
+                active=1; exCodec=2; exSegment=false;
+                ShowExportDialog();
+                var path=Get<TextBox>("ExportPath");
+                path.Text=System.IO.Path.Combine(dir,"mute.m4a");
+                ConfirmExport();
+                Assert(exportDialog && !busy && !Get<Button>("ExConfirm").IsEnabled,"mute blocks M4A including Enter");
+                project.Mute=false;
+                Assert(!ExportOptions.HasSound(project,true,null),"zero main volume excludes the original audio stream");
+                project.Layers.Add(new Layer{Kind="audio",File="voice.m4a",Start=0,End=1,Volume=1});
+                ShowExportDialog();
+                var summary=Get<TextBlock>("ExSummary");
+                Assert(Get<Button>("ExConfirm").IsEnabled && summary.Text.Contains("00:02"),"full export counts a retained audio layer and clip speed");
+                var part=Get<CheckBox>("ExSegment");
+                part.IsChecked=true; part.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                Assert(!Get<Button>("ExConfirm").IsEnabled && summary.Text.Contains("00:01"),"segment excludes audio touching only its boundary");
+                Press("ExCodec0"); Press("ExSize1"); Press("ExRate1");
+                string first=summary.Text;
+                Press("ExRate2");
+                Assert(Get<Button>("ExConfirm").IsEnabled && first.Contains("1080 × 1920") && first!=summary.Text &&
+                    project.ExportHeight==0 && project.ExportRate==0,"portrait output and estimate follow options without editing project");
+                project.Shots.Add(new ZoomShot{Start=.8,End=1.5});
+                project.ZoomSound=1;
+                var snapshot=project.ExportCopy(1);
+                snapshot.Clips[0].Speed=1;
+                Assert(snapshot.Shots.Single().Start==0 && snapshot.Shots[0].End==.5 &&
+                    ExportOptions.HasSound(snapshot,false,null) && project.Clips[1].Speed==2 && project.Shots[0].Start==.8,
+                    "clipped zoom effect is audible without mutating the source project");
+            } finally {
+                CloseExportDialog(); project=saved; active=clip; exCodec=codec; exSize=size; exRate=rate; exSegment=segment;
+            }
+        }
         void TestEditorInteractions(string dir,Media video) {
             string oldRoot=root;
             root=System.IO.Directory.CreateDirectory(System.IO.Path.Combine(dir,"项目库")).FullName;
@@ -184,18 +222,29 @@ namespace DogSC {
             for(int k=0;k<120 && busy;k++) Pump(50);
             Assert(hasCover && project!=null && project.DisplayName=="测试名称","project library loads cover and opens selected project");
             root=oldRoot;
+            TestExportOptions(dir);
             Seek(3); Press("Export");
             Get<TextBox>("ExportPath").Text=""; Press("ExConfirm");
             Assert(exportDialog && !busy && Get<TextBlock>("ExportSub").Text.Contains("路径"),"invalid output path reported inside export dialog");
             string path=System.IO.Path.Combine(dir,"dialog.mp4");
             Get<TextBox>("ExportPath").Text=path;
             Get<CheckBox>("ExSegment").IsChecked=true; Get<CheckBox>("ExSegment").RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+            Press("ExConfirm"); Press("Cancel");
+            for(int k=0;k<120 && busy;k++) Pump(50);
+            Assert(!busy && exportDialog && Checked("ExSegment") && Get<TextBox>("ExportPath").Text==path &&
+                !System.IO.File.Exists(path),"cancelling restores export options without publishing");
+            string invalid=System.IO.Path.Combine(dir,"absent","dialog.mp4");
+            Get<TextBox>("ExportPath").Text=invalid; Press("ExConfirm");
+            for(int k=0;k<120 && busy;k++) Pump(50);
+            Assert(!busy && exportDialog && Checked("ExSegment") && Get<TextBox>("ExportPath").Text==invalid &&
+                Get<TextBlock>("ExportSub").Text.Length>0,"failed export keeps the path and range for retry");
+            Get<TextBox>("ExportPath").Text=path;
             var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
             bool completed=false;
             timer.Tick+=(s,e)=>{
                 var dialog=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>w.Title=="导出完成");
                 if(dialog==null) return;
-                timer.Stop(); completed=true;
+                timer.Stop(); completed=((TextBlock)((StackPanel)dialog.Content).Children[0]).Text.Contains("00:");
                 var actions=(StackPanel)((StackPanel)dialog.Content).Children[2];
                 ((Button)actions.Children[2]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             };

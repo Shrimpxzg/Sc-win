@@ -173,8 +173,8 @@ namespace DogSC {
             bool audioOnly=destination.EndsWith(".m4a",StringComparison.OrdinalIgnoreCase);
             string part = destination+"."+Guid.NewGuid().ToString("N")+(audioOnly?".tmp.m4a":".tmp.mp4");
             try {
-                var pipeline=new RenderGraph(this,p,dir,limitHD);
-                string args=pipeline.Build(audioOnly), tail="-movflags +faststart "+Q(part);
+                var pipeline=new RenderGraph(this,p,dir,limitHD,audioOnly);
+                string args=pipeline.Build(), tail="-movflags +faststart "+Q(part);
                 var candidates=hardware && !audioOnly ? HardwareCandidates(hevc) : new List<string>();
                 candidates.Add(null); // Software fallback shares the same graph, cursor and subtitles.
                 string used=null;

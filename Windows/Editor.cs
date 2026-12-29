@@ -80,7 +80,10 @@ namespace DogSC {
             Get<Border>("ShortcutDialog").MouseLeftButtonDown += (s,e) => { if(e.OriginalSource==s) CloseShortcuts(); };
             for(int i=0;i<3;i++) { int n=i; Clicked("ExCodec"+n,()=>SetCodec(n)); Clicked("ExRate"+n,()=>{ exRate=n; UpdateExportChips(); }); }
             for(int i=0;i<4;i++) { int n=i; Clicked("ExSize"+n,()=>{ exSize=n; UpdateExportChips(); }); }
-            Get<CheckBox>("ExSegment").Click += (s,e) => { exSegment=Checked("ExSegment"); };
+            Get<CheckBox>("ExSegment").Click += (s,e) => {
+                exSegment=Checked("ExSegment");
+                UpdateExportSummary();
+            };
             Get<CheckBox>("ExHardware").Click += (s,e) => { exHardware=Checked("ExHardware"); };
             Get<CheckBox>("Follow").Click += (s,e) => { Remember(); project.Follow=Checked("Follow"); Update(); };
             var easing=Get<ComboBox>("Easing");
@@ -131,7 +134,7 @@ namespace DogSC {
                 if(voice!=null) { if(e.Key==Key.Space || e.Key==Key.Escape) StopVoice(); e.Handled=true; return; }
                 if(exportDialog) {
                     if(e.Key==Key.Escape) { CloseExportDialog(); e.Handled=true; }
-                    else if(e.Key==Key.Enter) { ConfirmExport(); e.Handled=true; }
+                    else if(e.Key==Key.Enter && !(Keyboard.FocusedElement is Button)) { ConfirmExport(); e.Handled=true; }
                     return;
                 }
                 if (Keyboard.FocusedElement is TextBox) return;
@@ -211,6 +214,7 @@ namespace DogSC {
             Text("SaveState",Loc.T(dirty?"未保存 · Ctrl+S":"已保存"));
             syncing=false;
             BuildLayers(); Seek(position,true); DrawTimeline(); Panels();
+            if(exportDialog) { ResetExportRange(); UpdateExportSummary(); }
         }
         void Remember() {
             redo.Clear(); history.Add(Project.Json().Serialize(project));
@@ -291,6 +295,10 @@ namespace DogSC {
             player.SpeedRatio=clip.Speed;
             player.Position=TimeSpan.FromSeconds(Math.Max(0,Math.Min(clip.Source(position-activeOffset),clip.End-.001)-(asset==null?0:asset.Origin)));
             if(!rebuilding && previous!=active) {
+                if(exportDialog) {
+                    clipOptions=null;
+                    if(exSegment) UpdateExportSummary();
+                }
                 if(clipFrames.Count==project.Clips.Count) {
                     clipFrames[previous].BorderBrush=ClipBorder(false);
                     clipFrames[active].BorderBrush=ClipBorder(true);
@@ -357,17 +365,14 @@ namespace DogSC {
         bool exSegment, exHardware, exportDialog;
         void ShowExportDialog() {
             exportDialog=true;
-            Text("ExportSub",Loc.T("选择画质与保存位置，导出过程中可以随时取消。"));
-            var check=Get<CheckBox>("ExSegment");
-            check.IsChecked=exSegment;
-            check.IsEnabled=project.Clips.Count>1;
-            if(project.Clips.Count<2) { exSegment=false; check.IsChecked=false; }
+            ResetExportRange();
             string ext=exCodec==2?".m4a":".mp4";
             string dir=Path.GetDirectoryName(media.PathName);
             string name="DogSC-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+ext;
             Get<TextBox>("ExportPath").Text=Path.Combine(dir,name);
             UpdateExportChips();
             Visible("ExportDialog",true);
+            if(!Get<Button>("ExConfirm").Focus()) Get<Button>("ExCodec"+exCodec).Focus();
         }
         void CloseExportDialog() {
             exportDialog=false; Visible("ExportDialog",false);
@@ -458,19 +463,26 @@ namespace DogSC {
             if(box.Text.EndsWith(oldExt,StringComparison.OrdinalIgnoreCase)) box.Text=box.Text.Substring(0,box.Text.Length-oldExt.Length)+newExt;
             UpdateExportChips();
         }
-        void Chip(Button button,bool on) {
-            button.Style=(Style)win.FindResource(on?"ChipOn":"Chip");
+        int shownCodec=-1,shownSize=-1,shownRate=-1;
+        void SelectChip(string group,ref int shown,int value) {
+            if(shown==value) return;
+            if(shown>=0) Get<Button>(group+shown).Style=(Style)win.FindResource("Chip");
+            Get<Button>(group+value).Style=(Style)win.FindResource("ChipOn");
+            shown=value;
         }
         void UpdateExportChips() {
-            Chip(Get<Button>("ExCodec0"),exCodec==0); Chip(Get<Button>("ExCodec1"),exCodec==1); Chip(Get<Button>("ExCodec2"),exCodec==2);
-            Chip(Get<Button>("ExSize0"),exSize==0); Chip(Get<Button>("ExSize1"),exSize==1); Chip(Get<Button>("ExSize2"),exSize==2); Chip(Get<Button>("ExSize3"),exSize==3);
-            Chip(Get<Button>("ExRate0"),exRate==0); Chip(Get<Button>("ExRate1"),exRate==1); Chip(Get<Button>("ExRate2"),exRate==2);
             bool video=exCodec!=2;
-            for(int i=0;i<4;i++) Get<Button>("ExSize"+i).IsEnabled=video;
-            for(int i=0;i<3;i++) Get<Button>("ExRate"+i).IsEnabled=video;
             var hardware=Get<CheckBox>("ExHardware");
-            hardware.IsEnabled=video;
+            if(shownCodec!=exCodec) {
+                Get<UIElement>("ExSizes").IsEnabled=video;
+                Get<UIElement>("ExRates").IsEnabled=video;
+                hardware.IsEnabled=video;
+            }
+            SelectChip("ExCodec",ref shownCodec,exCodec);
+            SelectChip("ExSize",ref shownSize,exSize);
+            SelectChip("ExRate",ref shownRate,exRate);
             hardware.IsChecked=video && exHardware;
+            if(exportDialog) UpdateExportSummary();
         }
         void BrowseExport() {
             bool sound=exCodec==2;
@@ -485,32 +497,33 @@ namespace DogSC {
             if(dialog.ShowDialog(win)==true) Get<TextBox>("ExportPath").Text=dialog.FileName;
         }
         async void ConfirmExport() {
-            if(busy) return;
+            if(busy || !exportDialog || (exCodec==2 && !CurrentOptions.Sound)) return;
             string path=Get<TextBox>("ExportPath").Text.Trim();
-            if(path.Length==0) { Text("ExportSub","请填写导出文件路径。"); return; }
+            if(path.Length==0) { ExportNote(Loc.T("请填写导出文件路径。")); return; }
             bool sound=exCodec==2;
             string ext=sound?".m4a":".mp4";
             try {
                 string full=Path.GetFullPath(path);
                 if(!full.EndsWith(ext,StringComparison.OrdinalIgnoreCase)) full+=ext;
                 path=full;
-            } catch(Exception) { Text("ExportSub","导出路径无效，请重新选择。"); return; }
+            } catch(Exception) { ExportNote(Loc.T("导出路径无效，请重新选择。")); return; }
             if(Path.GetFileName(path).Equals("screen.mp4",StringComparison.OrdinalIgnoreCase)
                 || project.Layers.Any(l=>l.File!=null && Path.GetFileName(path).Equals(l.File,StringComparison.OrdinalIgnoreCase))
                 || project.Assets.Any(a=>Path.GetFileName(path).Equals(a.File,StringComparison.OrdinalIgnoreCase))) {
-                Text("ExportSub","请选择其他导出文件名，避免覆盖工程素材。"); return;
+                ExportNote(Loc.T("请选择其他导出文件名，避免覆盖工程素材。")); return;
             }
             if(File.Exists(path) && MessageBox.Show(win,"目标文件已存在，要覆盖吗？","DogSC",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes) return;
             bool hevc=exCodec==1;
             var exportProject=project.ExportCopy(exSegment?active:-1);
-            exportProject.ExportHeight=new[]{0,1080,1440,2160}[exSize];
-            exportProject.ExportRate=new[]{0,30,60}[exRate];
+            exportProject.ExportHeight=ExportOptions.Heights[exSize];
+            exportProject.ExportRate=ExportOptions.Rates[exRate];
             CloseExportDialog();
             string cache=settingsData.ExportCache && !exSegment && !sound ? Path.Combine(AppSettings.Folder,"RenderCache") : null;
             double duration=exportProject.Duration;
             export=new CancellationTokenSource();
             Wait("正在准备导出…");
             var clock=System.Diagnostics.Stopwatch.StartNew();
+            string result=null;
             try {
                 var progress=new Progress<double>(time=>{
                     if (export==null) return;
@@ -521,12 +534,20 @@ namespace DogSC {
                     Text("Message","正在导出   "+pct.ToString("0")+"%\n已用 "+ShortTime(elapsed)+remaining);
                 });
                 bool hardware=exHardware && !sound;
-                string result=await Task.Run(()=>RenderCache.Export(cache,media,exportProject,path,hevc,hardware,export.Token,((IProgress<double>)progress).Report));
-                Status(result+"  "+path);
-                ShowExportResult(path,result);
-            } catch (OperationCanceledException) { Status("已取消导出。"); }
-            catch (Exception e) { Error(e); }
+                result=await Task.Run(()=>RenderCache.Export(cache,media,exportProject,path,hevc,hardware,export.Token,((IProgress<double>)progress).Report));
+            } catch (OperationCanceledException) { ExportNote(Loc.T("已取消导出。")); }
+            catch (Exception e) { ExportNote(Loc.T("导出失败，请检查素材和保存位置后重试。"),e.Message); }
             finally { export.Dispose(); export=null; Wait(null); }
+            if(result==null) {
+                // Show the existing controls. ShowExportDialog would replace the chosen path.
+                exportDialog=true;
+                Visible("ExportDialog",true);
+                Get<TextBox>("ExportPath").Focus();
+                return;
+            }
+            string completed=Loc.T(result)+"  ·  "+Loc.T("用时")+" "+ShortTime(clock.Elapsed.TotalSeconds);
+            Status(completed+"  "+path);
+            ShowExportResult(path,completed);
         }
     }
 }
