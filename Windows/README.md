@@ -57,7 +57,7 @@
 ```powershell
 .\build.ps1            # 编译到 bin\DogSC.exe
 .\build.ps1 -Portable  # 同时把 PATH 中的 FFmpeg / FFprobe 复制进 bin
-.\build.ps1 -Test      # 构建并运行 29 项自动化回归测试
+.\build.ps1 -Test      # 构建并运行 53 项自动化回归测试
 ```
 
 构建脚本会从上级 `Resources` 复制字体到 `bin\Fonts`、配乐到 `bin\Soundtrack`，并生成程序图标。测试日志、素材和界面截图输出到 `.build\`（`test.log`、`quick.png`、`setup.png`、`editor.png`、`export.png`、`shortcuts.png`、`crop.png`、`settings.png`、`english.png`、`editor-1366.png`、`canvas.png`、`pointer.png`、`bar.png`）。
