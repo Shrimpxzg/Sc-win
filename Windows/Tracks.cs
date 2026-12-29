@@ -119,7 +119,10 @@ namespace DogSC {
             finally {Preview();}
         }
 
-        static List<Caption> Dictate(string path) {
+        string whisperExe="",whisperModel="";
+        List<Caption> Dictate(string path) {
+            if(!string.IsNullOrEmpty(whisperExe) && File.Exists(whisperExe) && !string.IsNullOrEmpty(whisperModel) && File.Exists(whisperModel))
+                return DictateWhisper(path);
             var engine=SpeechRecognitionEngine.InstalledRecognizers().OrderByDescending(x=>x.Culture.Name=="zh-CN").FirstOrDefault();
             if(engine==null) throw new IOException("请先安装 Windows 桌面语音识别语言包，或导入 SRT。");
             var result=new List<Caption>();
@@ -140,6 +143,22 @@ namespace DogSC {
                 }
             }
             return result;
+        }
+        List<Caption> DictateWhisper(string wav) {
+            string dir=Path.GetDirectoryName(wav),prefix=Path.Combine(dir,"whisper");
+            var info=new ProcessStartInfo(whisperExe,"-m "+Media.Q(whisperModel)+" -f "+Media.Q(wav)+" -l zh -osrt -of "+Media.Q(prefix)) {
+                WorkingDirectory=dir,UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true
+            };
+            using(var child=Process.Start(info)) {
+                string error=child.StandardError.ReadToEnd();
+                child.WaitForExit();
+                string srt=prefix+".srt";
+                if(child.ExitCode!=0 || !File.Exists(srt)) throw new IOException("Whisper 识别失败\n"+error);
+                string data=File.ReadAllText(srt);
+                var parser=new Project(); parser.Fps=30;
+                parser.Clips.Add(new Clip(0,Math.Max(1,AudioDuration(wav))));
+                return parser.ParseSrt(data);
+            }
         }
         static List<Clip> SpeechIntervals(string wav,double duration) {
             var info=Media.Tool("ffmpeg","-nostdin -hide_banner -i "+Media.Q(wav)+" -af silencedetect=noise=-38dB:d=0.75 -f null NUL",Path.GetDirectoryName(wav));

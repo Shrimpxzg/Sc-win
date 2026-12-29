@@ -37,7 +37,7 @@ namespace DogSC {
         void Visible(string name,bool show) { Get<UIElement>(name).Visibility = show ? Visibility.Visible : Visibility.Collapsed; }
         bool Checked(string name) { return Get<CheckBox>(name).IsChecked == true; }
         void Text(string name,string value) { Get<TextBlock>(name).Text = value; }
-        void Status(string value) { Text("Status",value); }
+        void Status(string value) { lastStatus=Loc.T(value); Text("Status",lastStatus); }
         void Clicked(string name,Action action) { Get<Button>(name).Click += (s,e) => action(); }
         static Stream Resource(string name) { return Assembly.GetExecutingAssembly().GetManifestResourceStream(name); }
         void Error(Exception e) { MessageBox.Show(win,e.Message,"DogSC",MessageBoxButton.OK,MessageBoxImage.Warning); }
@@ -90,6 +90,8 @@ namespace DogSC {
             quickWin.Closing += (s,e) => { if(win.IsVisible) return; };
             hwnd = new WindowInteropHelper(win).EnsureHandle();
             HwndSource.FromHwnd(hwnd).AddHook(HotKey);
+            LoadSettings();
+            win.PreviewKeyDown += (s,e) => { if(settingsOpen && e.Key==Key.Escape) { CloseSettings(); e.Handled=true; } };
             Get<ComboBox>("Sources").SelectionChanged += (s,e) => {
                 var area = Get<ComboBox>("Sources").SelectedItem as CaptureArea;
                 Text("Hint",area != null && area.Window != IntPtr.Zero ?
@@ -121,6 +123,7 @@ namespace DogSC {
             Clicked("Folder",reveal); Clicked("SetupFolder",reveal);
             Clicked("Open",Open); Clicked("SetupOpen",Open);
             Clicked("Start",Start); Clicked("Stop",Stop); Clicked("Hold",Hold); Clicked("AddMark",AddMark);
+            Clicked("CamPreview",PreviewCamera);
             Clicked("New",delegate { if (Save()) Setup(); });
             Clicked("Cancel",delegate { if (export != null) export.Cancel(); });
             win.Closing += (s,e) => {
@@ -130,10 +133,10 @@ namespace DogSC {
                 if (!Save() && MessageBox.Show(win,"无法保存。仍要退出吗？","DogSC",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) {
                     e.Cancel=true; return;
                 }
-                timer.Stop(); ResetLayers();
+                timer.Stop(); ResetLayers(); StopMcp(); CloseSettings();
                 player.Close();
             };
-            win.Closed += (s,e) => { if(quickWin!=null) { quickWin.Topmost=false; quickWin.Close(); } };
+            win.Closed += (s,e) => { StopMcp(); if(quickWin!=null) { quickWin.Topmost=false; quickWin.Close(); } };
             timer.Tick += (s,e) => {
                 if (recorder != null && !busy) {
                     Text("RecTime",ShortTime(recorder.Time+(firstEdit==null?0:firstEdit.Duration)));
@@ -161,8 +164,10 @@ namespace DogSC {
             Get<CheckBox>("Loopback").Click+=(s,e)=>QuickState();
             Get<CheckBox>("Mic").Click+=(s,e)=>QuickState();
             BindEditor();
-            BindPanels(); BindQuick(); Clicked("Notes",Notes);Clicked("Memo",Notes);
+            BindPanels(); BindQuick(); BindSettings(); Clicked("Notes",Notes);Clicked("Memo",Notes);
+            if(settingsData.McpEnabled) StartMcp();
             Setup();
+            ApplyLanguage();
             timer.Start();
         }
         void Refresh() {
@@ -262,6 +267,7 @@ namespace DogSC {
             if (busy || Recording) return;
             string folder = null;
             try {
+                RememberRecordDefaults();
                 var area = Get<ComboBox>("Sources").SelectedItem as CaptureArea;
                 if (area==null) return;
                 int mode=Get<ComboBox>("CameraMode").SelectedIndex;
@@ -285,7 +291,7 @@ namespace DogSC {
                 Bar(true); Visible("Busy",false);
                 await Task.Delay(250);
                 capturePart=dir=>{
-                    recorder=new Recorder(dir,rect,Fps,area.Window);
+                    recorder=new Recorder(dir,rect,Fps,area.Window,settingsData!=null && settingsData.CameraBeauty);
                     recorder.Start(Checked("Loopback"),Checked("Mic"),Checked("Cursor"),Checked("Track"),hwnd,device,mode==2);
                 };
                 capturePart(folder);

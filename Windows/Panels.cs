@@ -14,6 +14,8 @@ namespace DogSC {
         int tab;
         Layer selection;
         Caption chosen;
+        ZoomShot selectedShot;
+        string styleClipboard;
         StackPanel list,props;
         void BindPanels() {
             win.PreviewMouseDown+=(s,e)=>{
@@ -38,6 +40,7 @@ namespace DogSC {
             Clicked("Copy",()=>MoveClip(0)); Clicked("Left",()=>MoveClip(-1)); Clicked("Right",()=>MoveClip(1));
             Clicked("Redo",Redo); Clicked("AddSub",AddCaption); Clicked("Assist",()=>Tab(5)); Clicked("Voice",ToggleVoice);
             Clicked("Speech",()=>Analyze(true));
+            Clicked("AddZoomShot",AddZoomShot);
             Get<Slider>("Monitor").ValueChanged+=(s,e)=>Preview();
             var scroll=Get<ScrollViewer>("TimeScroll");
             Action zoom=()=>{
@@ -62,6 +65,40 @@ namespace DogSC {
                 b.Foreground=on?Brushes.White:Ui.Brush("#55565B");
             }
         }
+        void AddZoomShot() {
+            if(project==null) return;
+            Pause(); Remember();
+            double start=Math.Min(Math.Max(0,position),Math.Max(0,project.Duration-.3));
+            double end=Math.Min(project.Duration,start+2);
+            if(end-start<.2) { start=Math.Max(0,project.Duration-2); end=project.Duration; }
+            if(end-start<.2) { Status("时间线太短，无法添加手动运镜。"); Update(); return; }
+            double span=end-start;
+            var shot=new ZoomShot {
+                Start=start,End=end,X=.5,Y=.5,Scale=project.Zoom,
+                Enter=Math.Min(Math.Max(.15,project.ZoomEnter),Math.Max(.05,span*.4)),
+                Exit=Math.Min(Math.Max(.15,project.ZoomExit),Math.Max(.05,span*.4)),Easing=project.Easing
+            };
+            project.Shots.Add(shot); selectedShot=shot; tab=4; Visible("Library",true);
+            Update();
+            Status("已添加手动运镜，可在右侧调整焦点、倍率、缓动与进出时长。");
+        }
+        void RenderZoomShots() {
+            var listShots=Get<StackPanel>("ZoomShotList");
+            listShots.Children.Clear();
+            if(project==null) return;
+            foreach(var shot in project.Shots.OrderBy(s=>s.Start)) {
+                var item=shot;
+                var row=new Button {
+                    Style=(Style)win.FindResource("RowBtn"), Height=30, Margin=new Thickness(0,0,0,4),
+                    Foreground=Ui.Brush(shot==selectedShot?"#6B4A16":"#35363A"),
+                    Content=new TextBlock { Text=ShortTime(shot.Start)+" – "+ShortTime(shot.End)+"   "+shot.Scale.ToString("0.0")+"×", FontSize=12, TextTrimming=TextTrimming.CharacterEllipsis }
+                };
+                if(shot==selectedShot) row.Background=Ui.Brush("#EFE3CC");
+                row.Click += (s,e)=>{ Pause(); selectedShot=item; Seek(Math.Min(project.Duration,item.Start)); Panels(); DrawTimeline(); };
+                listShots.Children.Add(row);
+            }
+            if(project.Shots.Count==0) listShots.Children.Add(new TextBlock { Text="还没有手动运镜，可在播放头位置添加。", FontSize=11.5, Foreground=Ui.Brush("#8A8B90"), TextWrapping=TextWrapping.Wrap, Margin=new Thickness(2,2,0,4) });
+        }
         void Tab(int n) {
             tab=n;
             if(focused) FocusView();
@@ -84,28 +121,29 @@ namespace DogSC {
             position=project.Offset(dst); Update();
         }
         void Label(StackPanel panel,string name,bool strong=false) {
-            panel.Children.Add(new TextBlock {Text=name,TextWrapping=TextWrapping.Wrap,FontSize=strong?13:12,
+            panel.Children.Add(new TextBlock {Text=Loc.T(name),TextWrapping=TextWrapping.Wrap,FontSize=strong?13:12,
                 Margin=new Thickness(2,strong?16:8,0,6),FontWeight=strong?FontWeights.SemiBold:FontWeights.Normal,
                 Foreground=Ui.Brush(strong?"#1D1D1F":"#55565B")});
         }
         Button ActionRow(StackPanel panel,string title,Action act,bool selected=false) {
+            string shown=Loc.T(title);
             var row=new Button {
                 Style=(Style)win.FindResource("RowBtn"),
-                Content=new TextBlock {Text=title,TextTrimming=TextTrimming.CharacterEllipsis,TextAlignment=TextAlignment.Left,FontSize=12.5},
-                Height=34,Margin=new Thickness(0,0,0,5),ToolTip=title,
+                Content=new TextBlock {Text=shown,TextTrimming=TextTrimming.CharacterEllipsis,TextAlignment=TextAlignment.Left,FontSize=12.5},
+                Height=34,Margin=new Thickness(0,0,0,5),ToolTip=shown,
                 HorizontalContentAlignment=HorizontalAlignment.Left,Foreground=Ui.Brush(selected?"#6B4A16":"#35363A")
             };
             if(selected) row.Background=Ui.Brush("#EFE3CC");
             row.Click+=(s,e)=>act(); panel.Children.Add(row); return row;
         }
         void Switch(string name,bool value,Action<bool> change) {
-            var box=new CheckBox {Content=name,IsChecked=value,Style=(Style)win.FindResource("Switch"),Margin=new Thickness(0,7,0,7)};
+            var box=new CheckBox {Content=Loc.T(name),IsChecked=value,Style=(Style)win.FindResource("Switch"),Margin=new Thickness(0,7,0,7)};
             box.Click+=(s,e)=>{ Remember(); change(box.IsChecked==true); Update(); };
             props.Children.Add(box);
         }
         void Choice(StackPanel panel,string label,string[] options,int current,Action<int> act) {
             Label(panel,label);
-            var combo=new ComboBox {ItemsSource=options,SelectedIndex=current,Height=34,Margin=new Thickness(0,0,0,10)};
+            var combo=new ComboBox {ItemsSource=options.Select(Loc.T).ToArray(),SelectedIndex=current,Height=34,Margin=new Thickness(0,0,0,10)};
             combo.SelectionChanged+=(s,e)=>{ if(combo.SelectedIndex>=0) {Pause();Remember();act(combo.SelectedIndex);Update();} };
             panel.Children.Add(combo);
         }
@@ -115,7 +153,7 @@ namespace DogSC {
             var text=new TextBlock {Text=value.ToString("0.##"),Foreground=Ui.Brush("#1D1D1F"),FontSize=12,FontWeight=FontWeights.SemiBold};
             pill.Child=text;
             DockPanel.SetDock(pill,Dock.Right); header.Children.Add(pill);
-            header.Children.Add(new TextBlock {Text=title,FontSize=12.5,Foreground=Ui.Brush("#55565B"),VerticalAlignment=VerticalAlignment.Center});
+            header.Children.Add(new TextBlock {Text=Loc.T(title),FontSize=12.5,Foreground=Ui.Brush("#55565B"),VerticalAlignment=VerticalAlignment.Center});
             var slider=new Slider {Minimum=min,Maximum=max,Value=value,TickFrequency=step,IsSnapToTickEnabled=true,Margin=new Thickness(0,0,0,6)};
             bool begun=false;
             slider.PreviewMouseLeftButtonDown+=(s,e)=>begun=false;
@@ -170,6 +208,7 @@ namespace DogSC {
                 ActionRow(list,"＋  追加到主画面",()=>ImportTrack("main",null));
                 ActionRow(list,"＋  图片 / 视频画中画",()=>ImportTrack("overlay",null));
                 ActionRow(list,"＋  遮挡隐私",()=>AddGraphic("mask","隐私遮挡"));
+                ActionRow(list,"＋  局部模糊",()=>AddGraphic("blur","局部模糊"));
                 ActionRow(list,"＋  聚光",()=>AddGraphic("spot","聚光"));
                 Label(list,"主画面",true);
                 for(int i=0;i<project.Clips.Count;i++) {
@@ -207,6 +246,9 @@ namespace DogSC {
                 ActionRow(list,cropMode?"正在裁剪取景…":"裁剪画面",()=>{ if(!cropMode) BeginCrop(); },cropMode);
                 if(project.CropW<.999 || project.CropH<.999 || project.CropX>.001 || project.CropY>.001)
                     ActionRow(list,"恢复完整画面",()=>{ if(cropMode) CancelCrop(); Remember(); project.CropX=project.CropY=0; project.CropW=project.CropH=1; Update(); });
+                Choice(list,"样机外框",new[]{"无","笔记本电脑","手机边框"},project.Mockup,i=>{
+                    project.Mockup=i; if(i>0 && project.Margin<4) {project.Margin=6; if(project.Radius==0)project.Radius=3;} Update();
+                });
                 Label(list,"场景背景",true);
                 string[] names={"深海","暮光","松石","暖阳","素白"};
                 for(int j=0;j<names.Length;j++) {
@@ -239,10 +281,34 @@ namespace DogSC {
                 }
             }
         }
+        void CopyLayerStyle(Layer l) {
+            var style=new Layer {Kind=l.Kind, X=l.X, Y=l.Y, Size=l.Size, Aspect=l.Aspect, Shape=l.Shape, Mirror=l.Mirror,
+                Volume=l.Volume, Offset=l.Offset, Outline=l.Outline, OutlineColor=l.OutlineColor, LayerShadow=l.LayerShadow,
+                TitleSize=l.TitleSize, TitleBg=l.TitleBg, TitleColor=l.TitleColor, TitleShadow=l.TitleShadow, TitleAnim=l.TitleAnim, Blur=l.Blur};
+            styleClipboard=Project.Json().Serialize(style);
+            Status("已复制素材样式，可粘贴到同类素材。");
+        }
+        void PasteLayerStyle(Layer source) {
+            if(string.IsNullOrEmpty(styleClipboard)) return;
+            Layer style;
+            try { style=Project.Json().Deserialize<Layer>(styleClipboard); } catch(Exception) { return; }
+            var targets=project.Layers.Where(x=>x.Kind==source.Kind && x!=source).ToList();
+            if(targets.Count==0) { Status("没有其他同类型素材可粘贴。"); return; }
+            Remember();
+            foreach(var t in targets) {
+                t.X=style.X; t.Y=style.Y; t.Size=style.Size; t.Aspect=style.Aspect; t.Shape=style.Shape; t.Mirror=style.Mirror;
+                t.Volume=style.Volume; t.Outline=style.Outline; t.OutlineColor=style.OutlineColor; t.LayerShadow=style.LayerShadow;
+                t.TitleSize=style.TitleSize; t.TitleBg=style.TitleBg; t.TitleColor=style.TitleColor; t.TitleShadow=style.TitleShadow;
+                t.TitleAnim=style.TitleAnim; t.Blur=style.Blur;
+            }
+            Update();
+            Status("已把样式应用到 "+targets.Count+" 条同类素材，可按 Ctrl+Z 撤销。");
+        }
         void Panels() {
             if(project==null || active>=project.Clips.Count) return;
             if(!project.Layers.Contains(selection)) selection=null;
             if(!project.Captions.Contains(chosen)) chosen=project.Captions.FirstOrDefault();
+            if(selectedShot!=null && !project.Shots.Contains(selectedShot)) selectedShot=null;
             for(int i=0;i<6;i++) {
                 var btn=Get<Button>("Nav"+i);
                 btn.Background=i==tab?Ui.Brush("#E9F3EC"):Brushes.Transparent;
@@ -250,7 +316,7 @@ namespace DogSC {
                 btn.FontWeight=i==tab?FontWeights.SemiBold:FontWeights.Normal;
             }
             RatioState(project.Shape);
-            Text("LibraryName",tabs[tab]); Text("InspectorName",tabs[tab]);
+            Text("LibraryName",Loc.T(tabs[tab])); Text("InspectorName",Loc.T(tabs[tab]));
             Visible("SubTools",tab==2); Visible("Lens",tab==4 || tab==5 || (tab==0 && selection==null));
             RefreshList(); props.Children.Clear();
             if(tab==2) {
@@ -272,7 +338,9 @@ namespace DogSC {
             } else if(tab==4) {
                 Slide("边距  %",project.Margin,0,24,1,x=>project.Margin=x);
                 Slide("圆角  %",project.Radius,0,20,.5,x=>project.Radius=x);
+                Slide("柔焦 / 景深  %",project.SoftFocus,0,100,1,x=>project.SoftFocus=x);
                 Slide("暗角  %",project.Vignette,0,100,1,x=>project.Vignette=x);
+                Switch("开场淡入",project.IntroFade,x=>project.IntroFade=x);
                 Switch("投影",project.Shadow,x=>project.Shadow=x);
                 Switch("水平镜像",project.Flip,x=>project.Flip=x);
                 if(pointers!=null && pointers.Available) {
@@ -284,8 +352,23 @@ namespace DogSC {
                     Slide("时间校准（秒）",project.PointerDelay,-1,1,.01,x=>project.PointerDelay=x);
                     Choice(props,"点击反馈",new[]{"无","涟漪","定点光圈","弹性脉冲","聚焦微闪"},project.Feedback,i=>project.Feedback=i);
                 }
+                RenderZoomShots();
+                if(selectedShot!=null) {
+                    var shot=selectedShot;
+                    Text("InspectorName","手动运镜");
+                    Label(props,"手动运镜片段",true);
+                    Slide("开始时间（秒）",shot.Start,0,project.Duration,.01,x=>shot.Start=Math.Min(x,Math.Max(0,shot.End-.05)));
+                    Slide("结束时间（秒）",shot.End,0,project.Duration,.01,x=>shot.End=Math.Max(x,Math.Min(project.Duration,shot.Start+.05)));
+                    Slide("焦点 X %",shot.X*100,0,100,1,x=>shot.X=x/100);
+                    Slide("焦点 Y %",shot.Y*100,0,100,1,x=>shot.Y=x/100);
+                    Slide("缩放倍率",shot.Scale,1,3,.1,x=>shot.Scale=x);
+                    Choice(props,"缓动曲线",new[]{"线性","二次方缓动","三次方缓动","五次平滑","弹簧"},shot.Easing,i=>shot.Easing=i);
+                    Slide("进入时长（秒）",shot.Enter,.05,2,.05,x=>shot.Enter=x);
+                    Slide("退出时长（秒）",shot.Exit,.05,2,.05,x=>shot.Exit=x);
+                    ActionRow(props,"移除这个手动运镜",()=>{ Remember(); project.Shots.Remove(shot); selectedShot=null; Update(); }).Foreground=Ui.Brush(Ui.DangerHex);
+                } else Text("InspectorName",Loc.T("画面"));
             } else if(tab==5) {
-                Label(props,"声音分析在本机执行。识别使用 Windows 已安装的语音引擎，会替换当前字幕。",true);
+                BuildAssistantPanel();
             } else if(selection!=null) {
                 var l=selection;
                 Text("InspectorName",l.Label);
@@ -305,13 +388,23 @@ namespace DogSC {
                     Slide("宽度  %",l.Size*100,3,100,1,x=>l.Size=x/100);
                     Slide("水平位置  %",l.X*100,0,100,1,x=>l.X=x/100);
                     Slide("垂直位置  %",l.Y*100,0,100,1,x=>l.Y=x/100);
-                    if(l.Kind=="spot" || l.Kind=="mask") Slide("宽高比",l.Aspect,.25,8,.05,x=>l.Aspect=x);
-                    else {
+                    if(l.Kind=="blur") Slide("模糊强度",l.Blur,2,60,1,x=>l.Blur=x);
+                    if(l.Kind=="spot" || l.Kind=="mask" || l.Kind=="blur") Slide("宽高比",l.Aspect,.25,8,.05,x=>l.Aspect=x);
+                    if(l.Kind=="image" || l.Kind=="video") {
                         Choice(props,"外形",new[]{"原始比例","正方形","圆形","圆角矩形"},l.Shape,i=>l.Shape=i);
                         Switch("水平镜像",l.Mirror,x=>l.Mirror=x);
+                        Slide("描边  %",l.Outline,0,8,.5,x=>l.Outline=x);
+                        string[] edgeNames={"白色","黑色","米金","浅蓝","暖橘"};
+                        string[] edgeColors={"#FFFFFF","#111111","#DCCBA7","#8FC7FF","#FFB46B"};
+                        int edgeIndex=Array.FindIndex(edgeColors,c=>string.Equals(c,l.OutlineColor,StringComparison.OrdinalIgnoreCase));
+                        Choice(props,"描边颜色",edgeNames,Math.Max(0,edgeIndex),i=>l.OutlineColor=edgeColors[i]);
+                        Switch("投影",l.LayerShadow,x=>l.LayerShadow=x);
                     }
                 }
                 Timing(l);Switch(l.Sound?"静音":"隐藏",l.Hidden,x=>l.Hidden=x);
+                ActionRow(props,"复制此素材样式",()=>CopyLayerStyle(l));
+                if(!string.IsNullOrEmpty(styleClipboard))
+                    ActionRow(props,"粘贴样式到同类素材",()=>PasteLayerStyle(l));
                 ActionRow(props,"移除这条素材",()=>{Remember();project.Layers.Remove(l);selection=null;Update();}).Foreground=Ui.Brush(Ui.DangerHex);
             } else if(tab==1) Label(props,"从左侧添加标题，或点选时间线上的标题。");
             else {
@@ -325,7 +418,10 @@ namespace DogSC {
                 }
                 if(tab==3) {
                     Switch("全片静音",project.Mute,x=>project.Mute=x);
-                    Label(props,"点击左侧音轨单独调音。分轨录制的主画面包含备份混音，默认音量为零。");
+                    Choice(props,"操作音效",new[]{"无","轻点","清脆","木质"},project.ClickSound,i=>project.ClickSound=i);
+                    Choice(props,"运镜音效",new[]{"无","轻微","明显"},project.ZoomSound,i=>project.ZoomSound=i);
+                    Slide("音效音量  %",project.SoundFxVolume,0,100,1,x=>project.SoundFxVolume=x);
+                    Label(props,"点击左侧音轨单独调音。操作与运镜音效在导出时混入成片，分轨录制的主画面包含备份混音，默认音量为零。");
                 }
                 Slide("主画面原声  %",project.Volume*100,0,100,1,x=>project.Volume=x/100);
             }

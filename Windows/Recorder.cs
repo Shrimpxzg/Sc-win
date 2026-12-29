@@ -166,6 +166,25 @@ namespace DogSC {
         [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point pt);
         [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flags);
         delegate IntPtr Hook(int code,IntPtr msg,IntPtr data);
+        struct CursorInfo { public int cbSize; public int flags; public IntPtr hCursor; public int x, y; }
+        [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
+        [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr instance, IntPtr id);
+        static readonly int[] cursorIds={32512,32513,32514,32515,32642,32643,32644,32645,32646,32648,32649,32650};
+        static readonly string[] cursorNames={"arrow","ibeam","wait","crosshair","move","move","move","move","move","no","hand","wait"};
+        static IntPtr[] cursorHandles;
+        static string CursorShapeName() {
+            try {
+                if (cursorHandles == null) {
+                    cursorHandles = new IntPtr[cursorIds.Length];
+                    for (int i = 0; i < cursorIds.Length; i++) cursorHandles[i] = LoadCursor(IntPtr.Zero, new IntPtr(cursorIds[i]));
+                }
+                var info = new CursorInfo { cbSize = Marshal.SizeOf(typeof(CursorInfo)) };
+                if (!GetCursorInfo(ref info) || info.hCursor == IntPtr.Zero) return "arrow";
+                for (int i = 0; i < cursorHandles.Length; i++)
+                    if (cursorHandles[i] == info.hCursor) return cursorNames[i];
+            } catch (Exception) { }
+            return "arrow";
+        }
         Hook callback;
         IntPtr hook, own, target;
         readonly List<PointerSample> path=new List<PointerSample>();
@@ -182,8 +201,9 @@ namespace DogSC {
         public bool Exited { get { return encoder != null && encoder.HasExited; } }
         public double Time { get { return clock.Elapsed.TotalSeconds; } }
         public string Warning = "";
-        public Recorder(string directory, Rectangle rect, int fps, IntPtr window = default(IntPtr)) {
-            dir = directory; bounds = rect; target = window;
+        readonly bool beauty;
+        public Recorder(string directory, Rectangle rect, int fps, IntPtr window = default(IntPtr), bool beauty = false) {
+            dir = directory; bounds = rect; target = window; this.beauty = beauty;
             Edit = new Project { Fps=fps };
         }
         IntPtr Mouse(int code,IntPtr msg,IntPtr data) {
@@ -195,7 +215,7 @@ namespace DogSC {
                 if (target != IntPtr.Zero) area.Location = CaptureArea.Origin(target);
                 IntPtr root = GetAncestor(WindowFromPoint(point),2);
                 if (area.Contains(point) && root != own && (target == IntPtr.Zero || root == target)) {
-                    if(drawPointer) path.Add(new PointerSample {time=Time,x=(point.X-area.Left)/(double)area.Width,y=(point.Y-area.Top)/(double)area.Height,kind=move?"move":msg.ToInt32()==0x201?"leftClick":"rightClick"});
+                    if(drawPointer) path.Add(new PointerSample {time=Time,x=(point.X-area.Left)/(double)area.Width,y=(point.Y-area.Top)/(double)area.Height,kind=move?"move":msg.ToInt32()==0x201?"leftClick":"rightClick",shape=CursorShapeName()});
                     if(!move) Edit.Clicks.Add(new Click { time=Time, kind=msg.ToInt32()==0x201 ? "leftClick":"rightClick",
                         location=new Location {x=(point.X-area.Left)/(double)area.Width, y=(point.Y-area.Top)/(double)area.Height} });
                 } else if(drawPointer && path.Count>0 && path.Last().kind!="hide") path.Add(new PointerSample {time=Time,kind="hide"});
@@ -222,7 +242,7 @@ namespace DogSC {
             cameraOnly=solo;
             if (solo) track=false;
             if (!solo && device!=null) {
-                face=new Recorder(Directory.CreateDirectory(Path.Combine(dir,"camera")).FullName,bounds,Edit.Fps);
+                face=new Recorder(Directory.CreateDirectory(Path.Combine(dir,"camera")).FullName,bounds,Edit.Fps,default(IntPtr),beauty);
                 face.Start(false,false,false,false,control,device,true);
             }
             own = control;
@@ -239,8 +259,9 @@ namespace DogSC {
             string source=solo?"-f dshow -rtbufsize 128M -i video="+Media.Q(device):"-f gdigrab -draw_mouse "+(cursor ? 1:0)+
                 " -framerate "+Edit.Fps+" -offset_x "+(target==IntPtr.Zero?bounds.Left:0)+" -offset_y "+(target==IntPtr.Zero?bounds.Top:0)+
                 " -video_size "+bounds.Width+"x"+bounds.Height+" -probesize 32 -analyzeduration 0 -i "+(target==IntPtr.Zero?"desktop":"hwnd="+target.ToInt64());
+            string beautyFilter=solo && beauty ? "bilateral=sigmaS=3:sigmaR=0.12,eq=brightness=0.015:contrast=1.02:saturation=1.03," : "";
             var info = Media.Tool("ffmpeg","-hide_banner -loglevel error -n "+source+
-                " -vf pad=ceil(iw/2)*2:ceil(ih/2)*2,fps="+Edit.Fps+" -c:v libx264 -threads 4 -preset ultrafast -tune zerolatency -crf 16 -pix_fmt yuv420p"+
+                " -vf "+beautyFilter+"pad=ceil(iw/2)*2:ceil(ih/2)*2,fps="+Edit.Fps+" -c:v libx264 -threads 4 -preset ultrafast -tune zerolatency -crf 16 -pix_fmt yuv420p"+
                 " -g "+(Edit.Fps*2)+" -movflags +frag_keyframe+empty_moov+default_base_moof capture.mp4",dir);
             info.RedirectStandardInput = true;
             encoder = new Process {StartInfo=info};
@@ -248,7 +269,7 @@ namespace DogSC {
             encoder.Start();
             job = new CaptureJob(encoder);
             clock.Start();
-            if(drawPointer) {var pt=Forms.Cursor.Position;var box=bounds;if(target!=IntPtr.Zero)box.Location=CaptureArea.Origin(target);if(box.Contains(pt)) path.Add(new PointerSample {time=0,kind="move",x=(pt.X-box.X)/(double)box.Width,y=(pt.Y-box.Y)/(double)box.Height});}
+            if(drawPointer) {var pt=Forms.Cursor.Position;var box=bounds;if(target!=IntPtr.Zero)box.Location=CaptureArea.Origin(target);if(box.Contains(pt)) path.Add(new PointerSample {time=0,kind="move",x=(pt.X-box.X)/(double)box.Width,y=(pt.Y-box.Y)/(double)box.Height,shape=CursorShapeName()});}
             encoder.BeginErrorReadLine();
         }
         public void EndInput() {

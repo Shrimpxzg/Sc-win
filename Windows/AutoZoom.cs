@@ -12,7 +12,9 @@ namespace DogSC {
     // eased viewport for preview, timeline and FFmpeg export.
     class AutoZoom {
         public class Span {
-            public double Start, End, Exit, X, Y;
+            public double Start, End, Exit, X, Y, Scale, Enter;
+            public int Easing;
+            public bool Manual;
             public double EffectEnd { get { return End + Exit; } }
         }
         List<Span> spans = new List<Span>();
@@ -81,7 +83,8 @@ namespace DogSC {
                         double focusX = Math.Min(1 - SafeInset, Math.Max(SafeInset, (minX + maxX) / 2));
                         double focusY = Math.Min(1 - SafeInset, Math.Max(SafeInset, (minY + maxY) / 2));
                         var span = new Span {
-                            Start = Math.Max(clipStart, start), End = end, Exit = last ? exitDuration : 0, X = focusX, Y = focusY
+                            Start = Math.Max(clipStart, start), End = end, Exit = last ? exitDuration : 0, X = focusX, Y = focusY,
+                            Scale = scale, Enter = enterDuration, Easing = easing
                         };
                         if (span.End > clipEnd) span.End = clipEnd;
                         if (span.End - span.Start <= .01) continue;
@@ -121,6 +124,27 @@ namespace DogSC {
                 }
             }
             spans = MergeConnected(spans);
+            if (p.Shots != null && p.Shots.Count > 0) {
+                var manual = new List<Span>();
+                double duration = p.Duration;
+                foreach (var shot in p.Shots) {
+                    if (shot == null || !shot.Valid()) continue;
+                    double start = Math.Max(0, Math.Min(duration, shot.Start));
+                    double end = Math.Max(start, Math.Min(duration, shot.End));
+                    if (end - start <= .01) continue;
+                    manual.Add(new Span {
+                        Start = start, End = end, Exit = Math.Max(0, Math.Min(shot.Exit, Math.Max(0, duration - end))),
+                        X = Math.Min(1, Math.Max(0, shot.X)), Y = Math.Min(1, Math.Max(0, shot.Y)),
+                        Scale = Math.Max(1, Math.Min(3, shot.Scale)), Enter = Math.Max(.05, Math.Min(2, shot.Enter)),
+                        Easing = shot.Easing < 0 || shot.Easing > 4 ? 4 : shot.Easing, Manual = true
+                    });
+                }
+                if (manual.Count > 0) {
+                    spans.RemoveAll(s => manual.Any(m => s.Start < m.EffectEnd - .001 && s.EffectEnd > m.Start + .001));
+                    spans.AddRange(manual);
+                    spans = spans.OrderBy(s => s.Start).ToList();
+                }
+            }
         }
 
         class ZoomClick { public double Time, X, Y, SourceTime; }
@@ -148,7 +172,7 @@ namespace DogSC {
             foreach (var span in input.OrderBy(s => s.Start)) {
                 if (result.Count > 0) {
                     var prev = result[result.Count - 1];
-                    if (prev.Exit <= Adjacency && Math.Abs(prev.End - span.Start) <= Adjacency &&
+                    if (!prev.Manual && !span.Manual && prev.Exit <= Adjacency && Math.Abs(prev.End - span.Start) <= Adjacency &&
                         Math.Abs(prev.X - span.X) < .0005 && Math.Abs(prev.Y - span.Y) < .0005) {
                         prev.End = Math.Max(prev.End, span.End);
                         prev.Exit = span.Exit;
@@ -160,6 +184,7 @@ namespace DogSC {
             return result;
         }
 
+        public static double CurveValue(double x1,double y1,double x2,double y2,double time) { return Bezier(x1,y1,x2,y2,time); }
         public static double EasingValue(int preset, double value) {
             double t = Math.Min(1, Math.Max(0, value));
             switch (preset) {
@@ -222,25 +247,27 @@ namespace DogSC {
             }
             if (active == null) return 1;
             double fromScale = 1, fromX = .5, fromY = .5;
+            double targetScale=active.Scale, enter=Math.Max(.0001,active.Enter);
+            int ease=active.Easing;
             if (activeIndex > 0) {
                 var prev = spans[activeIndex - 1];
                 if (prev.Exit <= Adjacency && Math.Abs(prev.EffectEnd - active.Start) <= Adjacency) {
-                    fromScale = scale; fromX = prev.X; fromY = prev.Y;
+                    fromScale=prev.Scale; fromX = prev.X; fromY = prev.Y;
                 }
             }
-            if (time < active.Start + enterDuration) {
-                double p = EasingValue(easing, (time - active.Start) / Math.Max(.0001, enterDuration));
+            if (time < active.Start + enter) {
+                double p = EasingValue(ease, (time - active.Start) / enter);
                 focusX = fromX + (active.X - fromX) * p;
                 focusY = fromY + (active.Y - fromY) * p;
-                return fromScale + (scale - fromScale) * p;
+                return fromScale + (targetScale - fromScale) * p;
             }
             focusX = active.X; focusY = active.Y;
-            if (time <= active.End + .00001) return scale;
+            if (time <= active.End + .00001) return targetScale;
             if (time < active.End + active.Exit) {
-                double p = EasingValue(easing, (time - active.End) / Math.Max(.0001, active.Exit));
+                double p = EasingValue(ease, (time - active.End) / Math.Max(.0001, active.Exit));
                 focusX = active.X + (.5 - active.X) * p;
                 focusY = active.Y + (.5 - active.Y) * p;
-                return scale + (1 - scale) * p;
+                return targetScale + (1 - targetScale) * p;
             }
             focusX = .5; focusY = .5;
             return 1;

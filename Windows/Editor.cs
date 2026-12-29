@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -24,6 +25,7 @@ namespace DogSC {
         readonly List<string> history = new List<string>();
         readonly Stack<string> redo=new Stack<string>();
         bool playing, syncing, dirty, shortcutOpen;
+        string capturingAction;
         double[] activityTimes;
         double position;
         int active;
@@ -59,10 +61,23 @@ namespace DogSC {
                 double laneY=e.GetPosition(timeline).Y;
                 if (laneY<motionTop || laneY>motionTop+56) return;
                 double x=e.GetPosition(timeline).X;
-                Func<Click,double> distance=c=>Math.Abs(project.Output(c.time)*timeline.ActualWidth/project.Duration-x);
-                var closest=project.Clicks.Where(c=>project.Output(c.time)>=0).OrderBy(distance).FirstOrDefault();
-                if (closest==null || distance(closest)>8) return;
-                Pause(); Remember(); project.Clicks.Remove(closest);
+                Func<double,double> gap=t=>Math.Abs(t*timeline.ActualWidth/project.Duration-x);
+                var closest=project.Clicks.Where(c=>project.Output(c.time)>=0).OrderBy(c=>gap(project.Output(c.time))).FirstOrDefault();
+                double best=closest==null?double.MaxValue:gap(project.Output(closest.time));
+                ZoomShot hitShot=null;
+                foreach(var shot in project.Shots) {
+                    double distance=Math.Min(gap(shot.Start),Math.Min(gap(shot.End),gap(shot.Start+(shot.End-shot.Start)/2)));
+                    if(distance<best) { best=distance; hitShot=shot; closest=null; }
+                }
+                if (best>10) return;
+                Pause(); Remember();
+                if(hitShot!=null) {
+                    project.Shots.Remove(hitShot);
+                    if(selectedShot==hitShot) selectedShot=null;
+                    Update(); Status("已移除手动运镜，可按 Ctrl + Z 撤销。");
+                    return;
+                }
+                project.Clicks.Remove(closest);
                 Update(); Status("已移除焦点，可按 Ctrl + Z 撤销。");
             };
             timeline.MouseLeftButtonDown += (s,e) => {
@@ -85,34 +100,6 @@ namespace DogSC {
             Clicked("ExCancel",CloseExportDialog); Clicked("ExConfirm",ConfirmExport); Clicked("ExBrowse",BrowseExport);
             Clicked("Shortcut",()=>ToggleShortcuts()); Clicked("ShortcutClose",CloseShortcuts);
             Get<Border>("ShortcutDialog").MouseLeftButtonDown += (s,e) => { if(e.OriginalSource==s) CloseShortcuts(); };
-            var list=Get<Grid>("ShortcutList");
-            var groups=new[]{
-                new[]{
-                    new[]{"空格","播放 / 暂停"}, new[]{"S","在播放头分割当前片段"}, new[]{"Q / W","裁掉开头 / 结尾到播放头"},
-                    new[]{"D / Delete","删除当前片段"}, new[]{"← / →","逐帧移动"}, new[]{"↑ / ↓","上一段 / 下一段"},
-                    new[]{"M","添加 / 移除标记"}, new[]{"F","时间轴缩放复位"}, new[]{"双击预览","添加手动运镜焦点"},
-                    new[]{"右击运镜块","移除对应焦点"}, new[]{"Esc","取消拖动 / 退出专注预览"}
-                },
-                new[]{
-                    new[]{"Ctrl + Z","撤销"}, new[]{"Ctrl + Y","重做"}, new[]{"Ctrl + D","复制片段"},
-                    new[]{"Ctrl + C / V","复制 / 粘贴片段"}, new[]{"Ctrl + S","保存工程"}, new[]{"Ctrl + E","导出成片"},
-                    new[]{"Alt + X","导出当前片段"}, new[]{"Ctrl + O","打开工程或视频"}, new[]{"Ctrl + K","打开剪辑助手"},
-                    new[]{"Ctrl + Alt + R","停止录制"}, new[]{"Ctrl + Alt + M","录制中标记"}
-                }
-            };
-            for(int column=0;column<2;column++) {
-                var stack=new StackPanel { Margin=new Thickness(column==0?0:14,0,column==0?14:0,0) };
-                foreach(var pair in groups[column]) {
-                    var row=new DockPanel { Margin=new Thickness(0,0,0,8) };
-                    var key=new Border { Background=Ui.Brush("#F6F6F4"), CornerRadius=new CornerRadius(7), Padding=new Thickness(8,3,8,3), MinWidth=84, HorizontalAlignment=HorizontalAlignment.Left };
-                    key.Child=new TextBlock { Text=pair[0], FontSize=11.5, FontWeight=FontWeights.SemiBold, Foreground=Ui.Brush("#1D1D1F"), HorizontalAlignment=HorizontalAlignment.Center };
-                    DockPanel.SetDock(key,Dock.Left); row.Children.Add(key);
-                    row.Children.Add(new TextBlock { Text=pair[1], FontSize=12, Foreground=Ui.Brush("#55565B"), Margin=new Thickness(10,0,0,0), VerticalAlignment=VerticalAlignment.Center, TextWrapping=TextWrapping.Wrap });
-                    stack.Children.Add(row);
-                }
-                Grid.SetColumn(stack,column);
-                list.Children.Add(stack);
-            }
             for(int i=0;i<3;i++) { int n=i; Clicked("ExCodec"+n,()=>SetCodec(n)); Clicked("ExRate"+n,()=>{ exRate=n; UpdateExportChips(); }); }
             for(int i=0;i<4;i++) { int n=i; Clicked("ExSize"+n,()=>{ exSize=n; UpdateExportChips(); }); }
             Get<CheckBox>("ExSegment").Click += (s,e) => { exSegment=Checked("ExSegment"); };
@@ -142,19 +129,39 @@ namespace DogSC {
                 if (!syncing && project!=null) { Remember(); project.Zoom=e.NewValue; Update(); }
             };
             win.PreviewKeyDown += (s,e) => {
-                if (project==null || busy) return;
+                if (project==null || busy || settingsOpen) return;
+                if(capturingAction!=null) {
+                    Key captured=e.Key==Key.System?e.SystemKey:e.Key;
+                    bool modifierOnly=captured==Key.LeftCtrl || captured==Key.RightCtrl || captured==Key.LeftAlt || captured==Key.RightAlt
+                        || captured==Key.LeftShift || captured==Key.RightShift || captured==Key.LWin || captured==Key.RWin;
+                    if(captured==Key.Escape && Keyboard.Modifiers==ModifierKeys.None) {
+                        capturingAction=null; SetShortcutTip("已取消修改。点击按键可继续修改。"); BuildShortcutList();
+                    } else if(!modifierOnly) {
+                        string combo=CaptureCombo(e);
+                        if(combo==null) SetShortcutTip("该按键用于固定操作，请换一个组合键。");
+                        else {
+                            string action=capturingAction; string old=ShortcutCombo(action);
+                            capturingAction=null; AssignShortcut(action,combo,old); BuildShortcutList();
+                        }
+                    }
+                    e.Handled=true; return;
+                }
+                if(cropMode) {
+                    if(e.Key==Key.Enter) { ApplyCrop(); e.Handled=true; }
+                    else if(e.Key==Key.Escape) { CancelCrop(); e.Handled=true; }
+                    else e.Handled=true;
+                    return;
+                }
                 if(voice!=null) { if(e.Key==Key.Space || e.Key==Key.Escape) StopVoice(); e.Handled=true; return; }
                 if (Keyboard.FocusedElement is TextBox) return;
                 if(shortcutOpen) { if(e.Key==Key.Escape || e.Key==Key.F1) { CloseShortcuts(); e.Handled=true; } return; }
                 if(e.Key==Key.F1) { ToggleShortcuts(); e.Handled=true; return; }
                 if(e.Key==Key.Escape && dragItem!=null) {FinishTrack(true); timeline.ReleaseMouseCapture(); e.Handled=true; return;}
                 if (e.Key==Key.Escape && focused) { FocusView(); e.Handled=true; return; }
-                if (exportDialog && e.Key==Key.Escape) { CloseExportDialog(); e.Handled=true; return; }
-                if (Keyboard.Modifiers==ModifierKeys.Alt && e.SystemKey==Key.X) { Export(true); e.Handled=true; return; }
+                if (exportDialog) { if(e.Key==Key.Escape) CloseExportDialog(); return; }
+                if(HandleShortcut(e)) { e.Handled=true; return; }
                 if (Keyboard.Modifiers==ModifierKeys.Control) {
-                    if (e.Key==Key.S) Save();
-                    else if (e.Key==Key.E) Export();
-                    else if (e.Key==Key.Z) Undo();
+                    if (e.Key==Key.Z) Undo();
                     else if (e.Key==Key.Y) Redo();
                     else if (e.Key==Key.D) MoveClip(0);
                     else if (e.Key==Key.C) { clipboardClip=project.Clips[active]; Status("已复制当前片段。"); }
@@ -163,17 +170,12 @@ namespace DogSC {
                         project.Clips.Insert(active+1,new Clip(clipboardClip.Start,clipboardClip.End){Speed=clipboardClip.Speed});
                         Update();
                     }
-                    else if (e.Key==Key.K) Tab(5);
-                    else if (e.Key==Key.O) Open();
                     else return;
                 } else if (Keyboard.Modifiers==ModifierKeys.None) {
                     switch (e.Key) {
                         case Key.Space: TogglePlay(); break;
                         case Key.Left: case Key.Right: Pause(); Seek(position+(e.Key==Key.Left?-1.0:1.0)/project.Fps); break;
-                        case Key.S: case Key.D: case Key.Q: case Key.W: Cut(e.Key.ToString()); break;
                         case Key.Delete: Cut("D"); break;
-                        case Key.M: ToggleMark(); break;
-                        case Key.F: Get<Slider>("TimeZoom").Value=1; break;
                         case Key.Up: Pause(); Seek(project.Offset(Math.Max(0,active-1))); break;
                         case Key.Down: Pause(); Seek(project.Offset(active+1)); break;
                         default: return;
@@ -217,7 +219,7 @@ namespace DogSC {
             Get<Button>("Redo").IsEnabled=redo.Count>0;
             Get<Button>("Remove").IsEnabled=project.Clips.Count>1;
             seek.Maximum=project.Duration;
-            Text("SaveState",dirty?"未保存 · Ctrl+S":"已保存");
+            Text("SaveState",Loc.T(dirty?"未保存 · Ctrl+S":"已保存"));
             syncing=false;
             BuildLayers(); Seek(position); DrawTimeline(); Panels();
         }
@@ -226,7 +228,7 @@ namespace DogSC {
             Get<Button>("Undo").IsEnabled=true; Get<Button>("Redo").IsEnabled=false;
             if (history.Count>50) history.RemoveAt(0);
             dirty=true;
-            Text("SaveState","未保存 · Ctrl+S");
+            Text("SaveState",Loc.T("未保存 · Ctrl+S"));
         }
         void Undo() {
             if (history.Count==0) return;
@@ -235,7 +237,7 @@ namespace DogSC {
             project=Project.Load(history.Last(),media.Duration);
             history.RemoveAt(history.Count-1);
             dirty=true;
-            Text("SaveState","未保存 · Ctrl+S");
+            Text("SaveState",Loc.T("未保存 · Ctrl+S"));
             Update(); Status("已撤销上一步。");
         }
         bool Save() {
@@ -244,7 +246,7 @@ namespace DogSC {
             try {
                 project.Save(EditPath);
                 dirty=false;
-                Text("SaveState","已保存");
+                Text("SaveState",Loc.T("已保存"));
                 Status("已保存  "+EditPath);
                 return true;
             } catch (Exception e) { Error(e); return false; }
@@ -343,6 +345,15 @@ namespace DogSC {
             if (dialog.ShowDialog(win)==true && dialog.FileName.EndsWith(".srt",StringComparison.OrdinalIgnoreCase))
                 File.WriteAllText(dialog.FileName,project.Srt());
         }
+        string CacheKey(Project p,int codec,int size,int rate) {
+            var info=new FileInfo(media.PathName);
+            string source=info.FullName+"|"+info.Length+"|"+info.LastWriteTimeUtc.Ticks+"|check:"+Project.Json().Serialize(p.Clips)+"|cap:"+Project.Json().Serialize(p.Captions);
+            string full=Project.Json().Serialize(p)+"|"+codec+"|"+size+"|"+rate+"|"+source;
+            using(var sha=System.Security.Cryptography.SHA256.Create()) {
+                byte[] hash=sha.ComputeHash(Encoding.UTF8.GetBytes(full));
+                return BitConverter.ToString(hash).Replace("-","").ToLowerInvariant();
+            }
+        }
         void Export() { Export(false); }
         void Export(bool segment) {
             if (busy || !Save()) return;
@@ -368,14 +379,82 @@ namespace DogSC {
         void CloseExportDialog() {
             exportDialog=false; Visible("ExportDialog",false);
         }
+        bool HandleShortcut(KeyEventArgs e) {
+            foreach (string action in DefaultShortcuts.Keys) {
+                if (!MatchesShortcut(e, action)) continue;
+                switch (action) {
+                    case "save": Save(); break;
+                    case "export": Export(); break;
+                    case "exportSegment": Export(true); break;
+                    case "open": Open(); break;
+                    case "assist": Tab(5); break;
+                    case "split": Cut("S"); break;
+                    case "trimStart": Cut("Q"); break;
+                    case "trimEnd": Cut("W"); break;
+                    case "remove": Cut("D"); break;
+                    case "mark": ToggleMark(); break;
+                    case "resetZoom": Get<Slider>("TimeZoom").Value=1; break;
+                    default: return false;
+                }
+                return true;
+            }
+            return false;
+        }
+        void BuildShortcutList() {
+            var list=Get<Grid>("ShortcutList");
+            list.Children.Clear();
+            var left=new List<object[]> {
+                new object[]{"split","在播放头分割当前片段"}, new object[]{"trimStart","裁掉开头到播放头"},
+                new object[]{"trimEnd","裁掉结尾到播放头"}, new object[]{"remove","删除当前片段"},
+                new object[]{"mark","添加 / 移除标记"}, new object[]{"resetZoom","时间轴缩放复位"},
+                new object[]{null,"空格","播放 / 暂停"}, new object[]{null,"← / →","逐帧移动"},
+                new object[]{null,"↑ / ↓","上一段 / 下一段"}, new object[]{null,"双击预览","添加手动运镜焦点"},
+                new object[]{null,"右击运镜块","移除对应焦点"}
+            };
+            var right=new List<object[]> {
+                new object[]{"save","保存工程"}, new object[]{"export","导出成片"},
+                new object[]{"exportSegment","导出当前片段"}, new object[]{"open","打开工程或视频"},
+                new object[]{"assist","打开剪辑助手"}, new object[]{null,"Delete","删除当前片段"},
+                new object[]{null,"Esc","取消拖动 / 退出专注预览"}, new object[]{null,"Ctrl + Z","撤销"},
+                new object[]{null,"Ctrl + Y","重做"}, new object[]{null,"Ctrl + D","复制片段"},
+                new object[]{null,"Ctrl + C / V","复制 / 粘贴片段"}, new object[]{null,"Ctrl + Alt + R","录制中停止"},
+                new object[]{null,"Ctrl + Alt + M","录制中标记"}
+            };
+            for(int column=0;column<2;column++) {
+                var stack=new StackPanel { Margin=new Thickness(column==0?0:14,0,column==0?14:0,0) };
+                foreach(var entry in (column==0?left:right)) {
+                    var row=new DockPanel { Margin=new Thickness(0,0,0,7) };
+                    string action=entry[0] as string;
+                    if(action!=null) {
+                        string label=entry[1] as string;
+                        var key=new Button {
+                            Style=(Style)win.FindResource("Chip"), Height=28, MinWidth=84, Padding=new Thickness(10,0,10,0),
+                            FontSize=11.5, HorizontalAlignment=HorizontalAlignment.Left, ToolTip="点击修改快捷键",
+                            Content=PrettyCombo(ShortcutCombo(action))
+                        };
+                        key.Click += (s,e)=>{ capturingAction=action; SetShortcutTip("正在修改「"+label+"」：请按下新的快捷键，Esc 取消。"); };
+                        DockPanel.SetDock(key,Dock.Left); row.Children.Add(key);
+                        row.Children.Add(new TextBlock { Text=Loc.T(label), FontSize=12, Foreground=Ui.Brush("#55565B"), Margin=new Thickness(10,0,0,0), VerticalAlignment=VerticalAlignment.Center, TextWrapping=TextWrapping.Wrap });
+                    } else {
+                        var key=new Border { Background=Ui.Brush("#F6F6F4"), CornerRadius=new CornerRadius(7), Padding=new Thickness(8,3,8,3), MinWidth=84, HorizontalAlignment=HorizontalAlignment.Left };
+                        key.Child=new TextBlock { Text=Loc.T(entry[1] as string), FontSize=11.5, FontWeight=FontWeights.SemiBold, Foreground=Ui.Brush("#1D1D1F"), HorizontalAlignment=HorizontalAlignment.Center };
+                        DockPanel.SetDock(key,Dock.Left); row.Children.Add(key);
+                        row.Children.Add(new TextBlock { Text=Loc.T(entry[2] as string), FontSize=12, Foreground=Ui.Brush("#55565B"), Margin=new Thickness(10,0,0,0), VerticalAlignment=VerticalAlignment.Center, TextWrapping=TextWrapping.Wrap });
+                    }
+                    stack.Children.Add(row);
+                }
+                Grid.SetColumn(stack,column);
+                list.Children.Add(stack);
+            }
+        }
         void ToggleShortcuts() {
             if(project==null) return;
             shortcutOpen=!shortcutOpen;
-            if(shortcutOpen) { CloseExportDialog(); }
+            if(shortcutOpen) { CloseExportDialog(); capturingAction=null; BuildShortcutList(); SetShortcutTip("点击按键即可修改常用快捷键；按 F1 关闭面板。"); }
             Visible("ShortcutDialog",shortcutOpen);
         }
         void CloseShortcuts() {
-            shortcutOpen=false; Visible("ShortcutDialog",false);
+            shortcutOpen=false; capturingAction=null; Visible("ShortcutDialog",false);
         }
         void SetCodec(int codec) {
             if(codec==exCodec) return;
@@ -428,6 +507,19 @@ namespace DogSC {
             exportProject.ExportHeight=new[]{0,1080,1440,2160}[exSize];
             exportProject.ExportRate=new[]{0,30,60}[exRate];
             CloseExportDialog();
+            string cachePath=null;
+            if(settingsData!=null && settingsData.ExportCache && !exSegment && !sound) {
+                try {
+                    string key=CacheKey(exportProject,exCodec,exSize,exRate);
+                    cachePath=Path.Combine(AppSettings.Folder,"RenderCache",key+".mp4");
+                    if(File.Exists(cachePath)) {
+                        Directory.CreateDirectory(Path.GetDirectoryName(path));
+                        File.Copy(cachePath,path,true);
+                        Status("已复用缓存成片  "+path);
+                        return;
+                    }
+                } catch(Exception) { cachePath=null; }
+            }
             export=new CancellationTokenSource();
             Wait("正在导出…");
             try {
@@ -439,6 +531,12 @@ namespace DogSC {
                 });
                 bool hardware=exHardware && !sound;
                 await Task.Run(()=>media.Export(exportProject,path,hevc,false,hardware,export.Token,((IProgress<double>)progress).Report));
+                if(cachePath!=null) {
+                    try {
+                        Directory.CreateDirectory(Path.GetDirectoryName(cachePath));
+                        File.Copy(path,cachePath,true);
+                    } catch(Exception) { }
+                }
                 Status("导出完成  "+path);
             } catch (OperationCanceledException) { Status("已取消导出。"); }
             catch (Exception e) { Error(e); }

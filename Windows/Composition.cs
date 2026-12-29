@@ -61,6 +61,120 @@ namespace DogSC {
                 g.FillPath(Brushes.White,shape);b.Save(path,ImageFormat.Png);
             }
         }
+        static void FillRound(Graphics g,Brush brush,RectangleF box,float radius) {
+            using(var path=new GraphicsPath()) {
+                float d=(float)Math.Min(Math.Min(box.Width,box.Height),radius*2);
+                if(d<1) path.AddRectangle(Rectangle.Round(box));
+                else {
+                    path.AddArc(box.Left,box.Top,d,d,180,90);
+                    path.AddArc(box.Right-d,box.Top,d,d,270,90);
+                    path.AddArc(box.Right-d,box.Bottom-d,d,d,0,90);
+                    path.AddArc(box.Left,box.Bottom-d,d,d,90,90);
+                    path.CloseFigure();
+                }
+                g.FillPath(brush,path);
+            }
+        }
+        static void DrawMockup(Graphics g,Rectangle frame,double radius,int style) {
+            float min=Math.Min(frame.Width,frame.Height);
+            if (style==1) {
+                float b=Math.Max(5,min*.055f);
+                var bevel=new RectangleF(frame.X-b*1.1f,frame.Y-b*1.2f,frame.Width+b*2.2f,frame.Height+b*2.2f);
+                using(var dark=new LinearGradientBrush(new PointF(0,bevel.Top),new PointF(0,bevel.Bottom),Color.FromArgb(44,46,52),Color.FromArgb(20,21,24))) {
+                    FillRound(g,dark,bevel,(float)radius+b*.7f);
+                }
+                using(var rim=new Pen(Color.FromArgb(70,74,82),(float)Math.Max(1,b*.08f))) {
+                    using(var path=new GraphicsPath()) {
+                        float d=(float)Math.Min(Math.Min(bevel.Width,bevel.Height),(radius+b*.7f)*2);
+                        path.AddArc(bevel.Left,bevel.Top,d,d,180,90); path.AddArc(bevel.Right-d,bevel.Top,d,d,270,90);
+                        path.AddArc(bevel.Right-d,bevel.Bottom-d,d,d,0,90); path.AddArc(bevel.Left,bevel.Bottom-d,d,d,90,90); path.CloseFigure();
+                        g.DrawPath(rim,path);
+                    }
+                }
+                using(var dot=new SolidBrush(Color.FromArgb(80,84,92))) {
+                    float dr=Math.Max(2,b*.12f);
+                    g.FillEllipse(dot,frame.X+frame.Width/2f-dr,frame.Y-b*.72f,dr*2,dr*2);
+                }
+                float by=frame.Bottom+b*.55f;
+                var baseRect=new RectangleF(frame.X-b*2.7f,by,frame.Width+b*5.4f,Math.Max(5,b*1.15f));
+                using(var metal=new LinearGradientBrush(new PointF(0,baseRect.Top),new PointF(0,baseRect.Bottom),Color.FromArgb(224,226,231),Color.FromArgb(148,151,160))) {
+                    FillRound(g,metal,baseRect,b*.32f);
+                }
+                using(var notch=new SolidBrush(Color.FromArgb(120,124,134))) {
+                    FillRound(g,notch,new RectangleF(baseRect.X+baseRect.Width*.42f,baseRect.Y,baseRect.Width*.16f,Math.Max(2,b*.22f)),b*.12f);
+                }
+                using(var line=new Pen(Color.FromArgb(110,114,124),(float)Math.Max(1,b*.07f))) {
+                    g.DrawLine(line,baseRect.X+b*.3f,by+b*.42f,baseRect.Right-b*.3f,by+b*.42f);
+                }
+            } else {
+                float b=Math.Max(6,min*.065f);
+                var outer=new RectangleF(frame.X-b,frame.Y-b*1.15f,frame.Width+b*2,frame.Height+b*2.25f);
+                using(var dark=new LinearGradientBrush(new PointF(0,outer.Top),new PointF(0,outer.Bottom),Color.FromArgb(42,44,50),Color.FromArgb(16,17,20))) {
+                    FillRound(g,dark,outer,(float)radius+b*.95f);
+                }
+                using(var side=new SolidBrush(Color.FromArgb(52,54,60))) {
+                    FillRound(g,side,new RectangleF(outer.Right-Math.Max(1,b*.14f),frame.Y+frame.Height*.24f,Math.Max(2,b*.34f),frame.Height*.14f),b*.12f);
+                    FillRound(g,side,new RectangleF(outer.Left-Math.Max(1,b*.14f),frame.Y+frame.Height*.32f,Math.Max(2,b*.34f),frame.Height*.09f),b*.12f);
+                }
+                using(var speaker=new SolidBrush(Color.FromArgb(72,75,84))) {
+                    float sw=frame.Width*.22f;
+                    FillRound(g,speaker,new RectangleF(frame.X+frame.Width/2f-sw/2,frame.Y-b*.68f,sw,Math.Max(2,b*.2f)),b*.1f);
+                }
+                using(var dot=new SolidBrush(Color.FromArgb(84,92,110))) {
+                    float dr=Math.Max(2,b*.12f);
+                    g.FillEllipse(dot,frame.X+frame.Width/2f+frame.Width*.17f-dr,frame.Y-b*.72f,dr*2,dr*2);
+                }
+            }
+        }
+        public static int ShadowPad(Rectangle r) { return Math.Max(6,(int)Math.Round(r.Height*.075)); }
+        public void ShadowPng(Layer l,Rectangle r,string file) {
+            int pad=ShadowPad(r);
+            using(var bitmap=new Bitmap(r.Width+pad*2,r.Height+pad*2,PixelFormat.Format32bppArgb))
+            using(var g=Graphics.FromImage(bitmap)) {
+                g.SmoothingMode=SmoothingMode.AntiAlias;
+                var box=new Rectangle(pad,pad,r.Width,r.Height);
+                float radius=(float)Corner(l,r);
+                using(var ink=new SolidBrush(Color.FromArgb(15,0,0,0)))
+                for(int i=1;i<=14;i++) {
+                    var rect=box;
+                    int spread=(int)(i*pad/14.0), offset=(int)(pad*.28*i/14.0);
+                    rect.Inflate(spread,spread); rect.Offset(0,offset);
+                    using(var path=Round(rect,radius+spread)) g.FillPath(ink,path);
+                }
+                bitmap.Save(file,ImageFormat.Png);
+            }
+        }
+        public void OutlinePng(Layer l,Rectangle r,string file) {
+            using(var bitmap=new Bitmap(Math.Max(1,r.Width),Math.Max(1,r.Height),PixelFormat.Format32bppArgb))
+            using(var g=Graphics.FromImage(bitmap)) {
+                g.SmoothingMode=SmoothingMode.AntiAlias;
+                float width=Math.Max(1.5f,(float)(r.Width*Math.Max(.05,l.Outline)/100.0));
+                float radius=(float)Corner(l,r);
+                var color=ColorTranslator.FromHtml(string.IsNullOrEmpty(l.OutlineColor)?"#FFFFFF":l.OutlineColor);
+                using(var pen=new Pen(color,width)) {
+                    using(var path=new GraphicsPath()) {
+                        float inset=width/2;
+                        var box=new RectangleF(inset,inset,Math.Max(1,r.Width-width),Math.Max(1,r.Height-width));
+                        float d=(float)Math.Min(Math.Min(box.Width,box.Height),Math.Max(0,radius-inset)*2);
+                        if(d<1) path.AddRectangle(box);
+                        else {
+                            box=new RectangleF(box.X+(width/2),box.Y+(width/2),Math.Max(1,box.Width-width),Math.Max(1,box.Height-width));
+                            d=(float)Math.Min(Math.Min(box.Width,box.Height),Math.Max(0,radius-width)*2);
+                            if(d<1) path.AddRectangle(box);
+                            else {
+                                path.AddArc(box.Left,box.Top,d,d,180,90);
+                                path.AddArc(box.Right-d,box.Top,d,d,270,90);
+                                path.AddArc(box.Right-d,box.Bottom-d,d,d,0,90);
+                                path.AddArc(box.Left,box.Bottom-d,d,d,90,90);
+                                path.CloseFigure();
+                            }
+                        }
+                        g.DrawPath(pen,path);
+                    }
+                }
+                bitmap.Save(file,ImageFormat.Png);
+            }
+        }
         public void Backdrop(Project p,string file,string folder) {
             using(var bitmap=new Bitmap(W,H,PixelFormat.Format32bppArgb))
             using(var g=Graphics.FromImage(bitmap)) {
@@ -84,6 +198,7 @@ namespace DogSC {
                         using(var path=Round(rect,Radius+spread)) g.FillPath(ink,path);
                     }
                 }
+                if (p.Mockup > 0) DrawMockup(g, Frame, Radius, p.Mockup);
                 g.CompositingMode=CompositingMode.SourceCopy;
                 using(var path=Round(Frame,Radius)) g.FillPath(Brushes.Transparent,path);
                 bitmap.Save(file,ImageFormat.Png);
@@ -102,10 +217,13 @@ namespace DogSC {
         int serial;
         public readonly Composition Canvas;
         public bool Audio;
+        readonly AutoZoom plan;
         public RenderGraph(Media m,Project edit,string dir,bool hd) {
             p=edit; main=m; work=dir; folder=Path.GetDirectoryName(m.PathName);
             Canvas=new Composition(p,m,hd);
-            Audio=p.HasAudio(m.Audio);
+            plan=new AutoZoom(p,new PointerTrack(folder).MoveTimes());
+            bool fx=!p.Mute && ((p.ClickSound>0 && p.Clicks.Any(c=>p.Output(c.time)>=0)) || (p.ZoomSound>0 && plan.Spans.Count>0));
+            Audio=p.HasAudio(m.Audio) || fx;
         }
         static string N(double v) { return Media.Num(v); }
         int Input(string file) {
@@ -162,11 +280,11 @@ namespace DogSC {
             if(cropW!=main.Width || cropH!=main.Height || cropX!=0 || cropY!=0)
                 filters+=",crop="+cropW+":"+cropH+":"+cropX+":"+cropY;
             var pointers=new PointerTrack(folder);
-            var camera=new AutoZoom(p,pointers.MoveTimes());
+            var camera=plan;
             if (camera.WriteCommands(Path.Combine(work,"zoom.txt"),p,cropW,cropH))
                 filters+=",sendcmd=f=zoom.txt,crop="+cropW+":"+cropH+":0:0";
             var f=Canvas.Frame;
-            v=Add(v+"null"+filters+",scale="+f.Width+":"+f.Height+":flags=bicubic,setsar=1"+(p.Flip?",hflip":"")+VignetteFilter(p));
+            v=Add(v+"null"+filters+",scale="+f.Width+":"+f.Height+":flags=bicubic,setsar=1"+(p.Flip?",hflip":"")+SoftFocusFilter(p,f)+VignetteFilter(p));
             if (f.Width!=Canvas.W || f.Height!=Canvas.H || Canvas.Radius>0) {
                 string path=Path.Combine(work,"frame.png");
                 Canvas.Backdrop(p,path,folder);
@@ -175,6 +293,11 @@ namespace DogSC {
             if(p.Pointer && pointers.Write(Path.Combine(work,"cursor.ass"),p,Canvas,main,camera))
                 v=Add(v+"ass=cursor.ass");
             return v;
+        }
+        static string SoftFocusFilter(Project p,Rectangle frame) {
+            if(p.SoftFocus<=0.01) return "";
+            double sigma=Math.Max(.3,p.SoftFocus/100.0*frame.Height*.012);
+            return ",gblur=sigma="+N(sigma)+":steps=2";
         }
         static string VignetteFilter(Project p) {
             if(p.Vignette<=0.01) return "";
@@ -186,6 +309,12 @@ namespace DogSC {
             string on=":enable='between(t,"+N(start)+","+N(start+length-0.00001)+")'";
             var r=Canvas.Box(l);
             if (l.Kind=="mask") return Add(video+"drawbox=x="+r.X+":y="+r.Y+":w="+r.Width+":h="+r.Height+":color=black:t=fill"+on);
+            if (l.Kind=="blur") {
+                int id=serial;
+                int sigma=Math.Max(2,(int)Math.Round(l.Blur));
+                string piece="[bl"+id+"][br"+id+"]";
+                return Add(video+"split"+piece+";[br"+id+"]crop="+r.Width+":"+r.Height+":"+r.X+":"+r.Y+",boxblur="+sigma+":2[bb"+id+"];[bl"+id+"][bb"+id+"]overlay="+r.X+":"+r.Y+on);
+            }
             if (l.Kind=="spot") {
                 string pieces="[s"+serial+"][d"+serial+"]";
                 int id=serial;
@@ -205,10 +334,59 @@ namespace DogSC {
                 string alpha=Add("["+Input(mask)+":v]format=gray");
                 fg=Add(fg+alpha+"alphamerge");
             }
-            return Add(video+fg+"overlay="+r.X+":"+r.Y+(l.Kind=="video"?":eof_action=pass":"")+on);
+            string baseVideo=video;
+            int shadowPad=0;
+            if(l.LayerShadow) {
+                shadowPad=Composition.ShadowPad(r);
+                string shadow=Path.Combine(work,"shadow"+serial+".png");
+                Canvas.ShadowPng(l,r,shadow);
+                baseVideo=Add(baseVideo+"["+Input(shadow)+":v]overlay="+(r.X-shadowPad)+":"+(r.Y-shadowPad)+on);
+            }
+            string outv=Add(baseVideo+fg+"overlay="+r.X+":"+r.Y+(l.Kind=="video"?":eof_action=pass":"")+on);
+            if(l.Outline>0) {
+                string ring=Path.Combine(work,"outline"+serial+".png");
+                Canvas.OutlinePng(l,r,ring);
+                outv=Add(outv+"["+Input(ring)+":v]overlay="+r.X+":"+r.Y+on);
+            }
+            return outv;
+        }
+        string FxChain(int input,List<double> times,double volume) {
+            double v=Math.Max(0,Math.Min(1.5,volume));
+            if(times.Count==1) return "["+input+":a]adelay="+Math.Round(Math.Max(0,times[0])*1000)+":all=1,volume="+N(v);
+            int baseId=serial;
+            var sb=new StringBuilder();
+            sb.Append("["+input+":a]asplit="+times.Count);
+            for(int i=0;i<times.Count;i++) sb.Append("[e"+baseId+"_"+i+"]");
+            sb.Append(";");
+            for(int i=0;i<times.Count;i++)
+                sb.Append("[e"+baseId+"_"+i+"]adelay="+Math.Round(Math.Max(0,times[i])*1000)+":all=1,volume="+N(v)+"[d"+baseId+"_"+i+"];");
+            for(int i=0;i<times.Count;i++) sb.Append("[d"+baseId+"_"+i+"]");
+            sb.Append("amix=inputs="+times.Count+":normalize=0");
+            return sb.ToString();
+        }
+        void AddEffects() {
+            if(p.ClickSound>0) {
+                var times=p.Clicks.Where(c=>p.Output(c.time)>=0).Select(c=>p.Output(c.time)).OrderBy(t=>t).Take(200).ToList();
+                if(times.Count>0) {
+                    string wav=Path.Combine(work,"fx-click.wav");
+                    SoundFx.WriteClick(wav,p.ClickSound);
+                    int input=Input(wav);
+                    sounds.Add(Add(FxChain(input,times,p.SoundFxVolume/100.0*.8)));
+                }
+            }
+            if(p.ZoomSound>0) {
+                var times=plan.Spans.Where(s=>s.Start>=0 && s.Start<p.Duration).Select(s=>s.Start).Distinct().OrderBy(t=>t).Take(80).ToList();
+                if(times.Count>0) {
+                    string wav=Path.Combine(work,"fx-zoom.wav");
+                    SoundFx.WriteZoom(wav,p.ZoomSound);
+                    int input=Input(wav);
+                    sounds.Add(Add(FxChain(input,times,p.SoundFxVolume/100.0*.7)));
+                }
+            }
         }
         public string Build(bool audioOnly) {
             string v=Primary(audioOnly);
+            if (Audio && !p.Mute) AddEffects();
             var titles=new List<TitleRun>();
             foreach(var l in p.Layers.Where(l=>!l.Hidden && (l.Sound?Audio:!audioOnly))) {
                 double t=0;
@@ -224,7 +402,7 @@ namespace DogSC {
             }
             if (!audioOnly) {
                 bool sub=WriteSubtitles(titles);
-                string output=Add(v+(sub?"ass=words.ass":"null")+(p.ExportRate!=0?",fps="+p.ExportRate:"")+",format=yuv420p");
+                string output=Add(v+(sub?"ass=words.ass":"null")+(p.ExportRate!=0?",fps="+p.ExportRate:"")+(p.IntroFade?",fade=t=in:st=0:d=0.5":"")+",format=yuv420p");
                 files.Append(" -map "+Media.Q(output));
             }
             if (Audio) {

@@ -49,11 +49,24 @@ namespace DogSC {
         public string TitleColor="#FFFFFF";
         public bool TitleShadow=true;
         public int TitleAnim;
+        public double Blur=18;
+        public double Outline;
+        public string OutlineColor="#FFFFFF";
+        public bool LayerShadow;
         public bool Sound { get { return Kind=="audio"; } }
         public bool Valid() {
-            return (Kind=="mask" || Kind=="title" || Kind=="spot" || ((Sound || Kind=="video" || Kind=="image") && Asset.Safe(File)))
+            return (Kind=="mask" || Kind=="title" || Kind=="spot" || Kind=="blur" || ((Sound || Kind=="video" || Kind=="image") && Asset.Safe(File)))
                 && Start>=0 && End>Start && Offset>=0 && X>=0 && X<=1 && Y>=0 && Y<=1 &&
                 Shape>=0 && Shape<=3 && Size>=.03 && Size<=1 && Aspect>=.01 && Aspect<=100 && Volume>=0 && Volume<=2 && Label!=null;
+        }
+    }
+
+    public class ZoomShot {
+        public double Start, End, X=.5, Y=.5, Scale=1.6, Enter=.5, Exit=.5;
+        public int Easing=4;
+        public bool Valid() {
+            return Start>=0 && End>Start+.01 && End-Start<=60 && X>=0 && X<=1 && Y>=0 && Y<=1 && Scale>=1 && Scale<=3
+                && Enter>=.05 && Enter<=2 && Exit>=.05 && Exit<=2 && Easing>=0 && Easing<=4;
         }
     }
 
@@ -73,6 +86,10 @@ namespace DogSC {
         public double PointerSize=1.25, PointerDelay;
         public int Feedback=1;
         public int ExportHeight,ExportRate;
+        public int Mockup, ClickSound, ZoomSound;
+        public double SoundFxVolume=60;
+        public double SoftFocus;
+        public bool IntroFade;
         public Asset Find(double time) { return Assets.LastOrDefault(a=>a.Origin<=time+.0000001); }
         public double Local(double source) { var a=Find(source); return source-(a==null?0:a.Origin); }
         public double Extent(double duration) { return Assets.Count==0 ? duration : Assets.Last().Origin+Assets.Last().Duration; }
@@ -88,6 +105,7 @@ namespace DogSC {
         public List<Clip> Clips = new List<Clip>();
         public List<double> Marks = new List<double>();
         public List<Click> Clicks = new List<Click>();
+        public List<ZoomShot> Shots = new List<ZoomShot>();
         public List<Caption> Captions = new List<Caption>();
         public double Duration { get { return Clips.Sum(c => c.Length); } }
 
@@ -99,6 +117,18 @@ namespace DogSC {
                 if (p.ZoomExit <= 0) p.ZoomExit = .7;
                 if (p.Easing < 0 || p.Easing > 4) p.Easing = 4;
                 if (p.Vignette < 0 || p.Vignette > 100) p.Vignette = 0;
+                if (p.Shots == null) p.Shots = new List<ZoomShot>();
+                p.Shots.RemoveAll(z => z == null || !z.Valid());
+                foreach (var shot in p.Shots) {
+                    shot.End = Math.Min(shot.End, duration);
+                    shot.Start = Math.Max(0, Math.Min(shot.Start, shot.End - .05));
+                }
+                p.Shots.RemoveAll(z => z.End - z.Start <= .04);
+                p.Mockup = Math.Max(0, Math.Min(2, p.Mockup));
+                p.ClickSound = Math.Max(0, Math.Min(3, p.ClickSound));
+                p.ZoomSound = Math.Max(0, Math.Min(2, p.ZoomSound));
+                if (p.SoundFxVolume < 0 || p.SoundFxVolume > 100) p.SoundFxVolume = 60;
+                if (p.SoftFocus < 0 || p.SoftFocus > 100) p.SoftFocus = 0;
                 if (p.CropW <= 0 || p.CropH <= 0) { p.CropX = 0; p.CropY = 0; p.CropW = 1; p.CropH = 1; }
                 p.CropX = Math.Max(0, Math.Min(.95, p.CropX));
                 p.CropY = Math.Max(0, Math.Min(.95, p.CropY));
@@ -110,6 +140,7 @@ namespace DogSC {
                     if (layer == null) continue;
                     if (layer.TitleSize <= 0) layer.TitleSize = 100;
                     if (string.IsNullOrEmpty(layer.TitleColor)) layer.TitleColor = "#FFFFFF";
+                    if (string.IsNullOrEmpty(layer.OutlineColor)) layer.OutlineColor = "#FFFFFF";
                 }
             }
             double last = duration;
@@ -119,6 +150,8 @@ namespace DogSC {
                 || p.Easing<0 || p.Easing>4 || !(p.ZoomEnter>=.05 && p.ZoomEnter<=3) || !(p.ZoomExit>=.05 && p.ZoomExit<=3)
                 || !(p.Vignette>=0 && p.Vignette<=100)
                 || !(p.CropX>=0 && p.CropY>=0 && p.CropW>=.05 && p.CropH>=.05 && p.CropW<=1 && p.CropH<=1 && p.CropX+p.CropW<=1.00001 && p.CropY+p.CropH<=1.00001)
+                || p.Mockup<0 || p.Mockup>2 || p.ClickSound<0 || p.ClickSound>3 || p.ZoomSound<0 || p.ZoomSound>2 || !(p.SoundFxVolume>=0 && p.SoundFxVolume<=100)
+                || !(p.SoftFocus>=0 && p.SoftFocus<=100)
                 || !new[]{0,30,60}.Contains(p.ExportRate) || !new[]{0,1080,1440,2160}.Contains(p.ExportHeight)
                 || (p.Wallpaper!=null && !Asset.Safe(p.Wallpaper)) || p.Theme<0 || p.Theme>4 || p.Shape<0 || p.Shape>5 || !(p.Margin>=0 && p.Margin<=24 && p.Radius>=0 && p.Radius<=20 && p.Volume>=0 && p.Volume<=2)
                 || !(p.CaptionSize>=2 && p.CaptionSize<=10 && p.CaptionBottom>=0 && p.CaptionBottom<=45 && p.CaptionOpacity>=0 && p.CaptionOpacity<=100)

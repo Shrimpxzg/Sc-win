@@ -48,14 +48,14 @@ namespace DogSC {
             Highlight(Get<Button>("QuickDisplay"), kind == "display");
             Highlight(Get<Button>("QuickWindow"), kind == "window");
             Highlight(Get<Button>("QuickRegion"), kind == "area");
-            Text("QuickLabel", mode == 2 ? "仅相机" : AreaLabel(src));
-            Text("QuickDetail", "H.264 · " + Fps + " FPS · " + (mic || loop ? "含声音" : "静音") + " · 保存到 " + root);
+            Text("QuickLabel", Loc.T(mode == 2 ? "仅相机" : AreaLabel(src)));
+            Text("QuickDetail", "H.264 · " + Fps + " FPS · " + Loc.T(mic || loop ? "含声音" : "静音") + (Loc.English ? " · Saved to " : " · 保存到 ") + root);
             ToggleState("QuickMic", "QuickMicDot", mic);
             ToggleState("QuickCam", "QuickCamDot", cam);
             ToggleState("QuickSound", "QuickSoundDot", loop);
-            Get<Button>("QuickMic").ToolTip = "麦克风 · " + (mic ? "已开启" : "已关闭");
-            Get<Button>("QuickCam").ToolTip = "摄像头 · " + (cam ? "已开启" : "已关闭");
-            Get<Button>("QuickSound").ToolTip = "系统声音 · " + (loop ? "已开启" : "已关闭");
+            Get<Button>("QuickMic").ToolTip = Loc.T("麦克风 · " + (mic ? "已开启" : "已关闭"));
+            Get<Button>("QuickCam").ToolTip = Loc.T("摄像头 · " + (cam ? "已开启" : "已关闭"));
+            Get<Button>("QuickSound").ToolTip = Loc.T("系统声音 · " + (loop ? "已开启" : "已关闭"));
             Visible("Resume", recent != null && File.Exists(recent.PathName));
         }
         void Highlight(Button button, bool active) {

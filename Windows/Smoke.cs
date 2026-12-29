@@ -4,6 +4,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -111,7 +112,29 @@ namespace DogSC {
             Seek(2.5); Cut("D"); Seek(1.2); Pump(180);
             project.Mute=false;
             Snapshot("editor.png");
+            Key parsedKey; ModifierKeys parsedMods;
+            Assert(ParseCombo("Ctrl+E",out parsedKey,out parsedMods) && parsedKey==Key.E && parsedMods==ModifierKeys.Control
+                && ParseCombo("Alt+X",out parsedKey,out parsedMods) && parsedKey==Key.X && parsedMods==ModifierKeys.Alt,
+                "shortcut binding parse");
+            var cmdTrim=ParseAssistant("剪掉开头 2.5 秒");
+            var cmdZoom=ParseAssistant("倍率 1.8");
+            var cmdSpeed=ParseAssistant("当前片段 2 倍速");
+            var cmdSilence=ParseAssistant("自动剪掉停顿");
+            Assert(cmdTrim!=null && cmdTrim.Action=="trimStart" && Math.Abs(cmdTrim.Value-2.5)<.001
+                && cmdZoom!=null && cmdZoom.Action=="zoom" && Math.Abs(cmdZoom.Value-1.8)<.001
+                && cmdSpeed!=null && cmdSpeed.Action=="speed" && Math.Abs(cmdSpeed.Value-2)<.001
+                && cmdSilence!=null && cmdSilence.Action=="removeSilence","local editing command parsing");
+            string rpcInit=McpTiny.Handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}",null,null);
+            string rpcList=McpTiny.Handle("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}",null,null);
+            string rpcCall=McpTiny.Handle("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"run_edit_command\",\"arguments\":{\"command\":\"倍率 1.8\"}}}",
+                ()=>"{}",c=>"ok:"+c);
+            Assert(rpcInit.Contains("protocolVersion") && rpcList.Contains("run_edit_command") && rpcCall.Contains("ok:倍率 1.8"),
+                "local MCP JSON-RPC initialize, tools/list and tools/call");
             BeginCrop(); Pump(160); Snapshot("crop.png"); CancelCrop(); Pump(60);
+            OpenSettings(); Pump(120); Snapshot("settings.png"); CloseSettings(); Pump(40);
+            settingsData.Language="en"; ApplyLanguage(); Pump(160); Snapshot("english.png");
+            Assert(Loc.T("素材")=="Media" && Loc.English,"english localization dictionary");
+            settingsData.Language="zh"; ApplyLanguage(); Pump(100);
             ToggleShortcuts(); Pump(100); Snapshot("shortcuts.png"); CloseShortcuts(); Pump(40);
             Export(false); Pump(120); Snapshot("export.png"); CloseExportDialog(); Pump(60);
             win.Width=1366; win.Height=728; Pump(160); win.UpdateLayout(); Snapshot("editor-1366.png"); win.Width=1380; win.Height=875; Pump(120);
@@ -127,6 +150,15 @@ namespace DogSC {
             cropPlan.Clicks.Add(new Click{time=.8,kind="leftClick",location=new Location{x=.05,y=.5}});
             var croppedZoom=new AutoZoom(cropPlan);
             Assert(croppedZoom.Spans.Count==1 && Math.Abs(croppedZoom.Spans[0].X-.2)<.001,"crop-aware auto zoom focus and outside-click filtering");
+            var manual=new Project{Fps=30,Follow=true,Zoom=1.6};
+            manual.Clips.Add(new Clip(0,4));
+            manual.Shots.Add(new ZoomShot{Start=1,End=2,X=.3,Y=.4,Scale=2,Enter=.2,Exit=.2,Easing=0});
+            var manualPlan=new AutoZoom(manual);
+            int manualHold=manualPlan.Frame(1.5,640,360).Width,manualMid=manualPlan.Frame(1.1,640,360).Width;
+            Assert(manualPlan.Frame(.5,640,360).Width==640 && manualHold==320 && manualMid>400 && manualMid<450,
+                "manual zoom shot scale, focus and per-shot linear easing");
+            var manualReload=Project.Load(Project.Json().Serialize(manual),4);
+            Assert(manualReload.Shots.Count==1 && Math.Abs(manualReload.Shots[0].Scale-2)<.001,"manual zoom shot persists through project save and reload");
             var spatial=new Project{Zoom=1.6,Follow=true};
             spatial.Clips.Add(new Clip(0,5));
             spatial.Clicks.Add(new Click{time=.5,kind="leftClick",location=new Location{x=.4,y=.4}});
@@ -226,10 +258,73 @@ namespace DogSC {
             fx.Layers.Add(new Layer{Kind="title",Label="标题",Start=0,End=2,TitleSize=150,TitleColor="#FFCC33",TitleBg=35,TitleShadow=false,TitleAnim=1});
             fxMedia.Export(fx,Path.Combine(fxDir,"fx.mp4"),false,false,CancellationToken.None,null);
             Assert(Math.Abs(Media.Probe(Path.Combine(fxDir,"fx.mp4")).Duration-2)<.08,"vignette and styled animated title export");
+            Assert(PointerShapes.Normalize("hand")=="hand" && PointerShapes.Normalize("unknown")=="arrow" && PointerShapes.Geometry("hand").Bounds.Width>0
+                && PointerShapes.AssDrawing("ibeam",20).Contains("l"),"cursor shape geometry and ASS drawing");
             Media.Run("-ss 1 -i fx.mp4 -frames:v 1 fx.png",fxDir);
             using(var frame=new System.Drawing.Bitmap(Path.Combine(fxDir,"fx.png"))) {
                 Func<int,int,int> lum=(x,y)=>{var px=frame.GetPixel(x,y);return (px.R+px.G+px.B)/3;};
                 Assert(lum(2,2)<lum(160,20)-25 && lum(160,90)<240,"vignette corners and title styling pixels");
+            string blurDir=Directory.CreateDirectory(Path.Combine(dir,"模糊")).FullName;
+            Media.Run("-f lavfi -i \"color=c=white:s=320x240:r=30:d=1\" -vf \"drawbox=x=100:y=60:w=120:h=120:color=black:t=fill\" -c:v libx264 -pix_fmt yuv420p white.mp4",blurDir);
+            var blurMedia=Media.Import(Path.Combine(blurDir,"white.mp4"),blurDir,30,null);
+            var blurProject=new Project{Fps=30};
+            blurProject.Clips.Add(new Clip(0,blurMedia.Duration));
+            blurProject.Layers.Add(new Layer{Kind="blur",Label="局部模糊",Start=0,End=blurMedia.Duration,X=.1875,Y=.1667,Size=.625,Aspect=1,Blur=24});
+            blurMedia.Export(blurProject,Path.Combine(blurDir,"blur.mp4"),false,false,CancellationToken.None,null);
+            Media.Run("-ss 0.5 -i blur.mp4 -frames:v 1 blur.png",blurDir);
+            using(var blurFrame=new System.Drawing.Bitmap(Path.Combine(blurDir,"blur.png"))) {
+                Func<int,int,int> blurLum=(x,y)=>{var px=blurFrame.GetPixel(x,y);return (px.R+px.G+px.B)/3;};
+                Assert(blurLum(95,120)<230 && blurLum(20,20)>240,"local blur privacy export pixels");
+            }
+            var mockProject=new Project{Fps=30,Mockup=1,Theme=4,Margin=8,Radius=2};
+            mockProject.Clips.Add(new Clip(0,fxMedia.Duration));
+            string mockPath=Path.Combine(fxDir,"mockup.mp4");
+            fxMedia.Export(mockProject,mockPath,false,false,CancellationToken.None,null);
+            Media.Run("-ss 1 -i mockup.mp4 -frames:v 1 mockup.png",fxDir);
+            using(var mockFrame=new System.Drawing.Bitmap(Path.Combine(fxDir,"mockup.png"))) {
+                var comp=new Composition(mockProject,fxMedia,false);
+                Func<int,int,int> mLum=(x,y)=>{var px=mockFrame.GetPixel(x,y);return (px.R+px.G+px.B)/3;};
+                Assert(mockFrame.Width==comp.W && mLum(comp.Frame.Left-3,comp.Frame.Top+comp.Frame.Height/2)<95,
+                    "device mockup bezel export pixels");
+            }
+            using(var blue=new System.Drawing.Bitmap(90,90)) using(var g=System.Drawing.Graphics.FromImage(blue)) {
+                g.Clear(System.Drawing.Color.FromArgb(40,90,220)); blue.Save(Path.Combine(fxDir,"blue.png"),System.Drawing.Imaging.ImageFormat.Png);
+            }
+            var chromeProject=new Project{Fps=30};
+            chromeProject.Clips.Add(new Clip(0,fxMedia.Duration));
+            chromeProject.Layers.Add(new Layer{Kind="image",File="blue.png",Label="卡片",Start=0,End=fxMedia.Duration,
+                X=.25,Y=.2,Size=.3,Aspect=1,Shape=0,Outline=6,OutlineColor="#FF3030",LayerShadow=true});
+            string chromePath=Path.Combine(fxDir,"chrome.mp4");
+            fxMedia.Export(chromeProject,chromePath,false,false,CancellationToken.None,null);
+            Media.Run("-ss 1 -i chrome.mp4 -frames:v 1 chrome.png",fxDir);
+            using(var chromeFrame=new System.Drawing.Bitmap(Path.Combine(fxDir,"chrome.png"))) {
+                var cBox=new Composition(chromeProject,fxMedia,false);
+                var cr=cBox.Box(chromeProject.Layers[0]);
+                var edge=chromeFrame.GetPixel(cr.Left+1,cr.Top+cr.Height/2);
+                var below=chromeFrame.GetPixel(cr.Left+cr.Width/2,cr.Bottom+2);
+                Assert(edge.R>180 && edge.G<150 && edge.B<150 && below.R<235,"layer outline and shadow export pixels");
+            }
+            var softProject=new Project{Fps=30,SoftFocus=100,IntroFade=true,Theme=4};
+            softProject.Clips.Add(new Clip(0,blurMedia.Duration));
+            string softPath=Path.Combine(blurDir,"soft.mp4");
+            blurMedia.Export(softProject,softPath,false,false,CancellationToken.None,null);
+            Media.Run("-ss 0.5 -i soft.mp4 -frames:v 1 soft.png",blurDir);
+            using(var softFrame=new System.Drawing.Bitmap(Path.Combine(blurDir,"soft.png"))) {
+                var edge=softFrame.GetPixel(96,120);
+                Assert(edge.R<238,"soft focus depth-of-field blur pixels");
+            }
+            Media.Run("-ss 0.04 -i soft.mp4 -frames:v 1 intro0.png",blurDir);
+            using(var introFrame=new System.Drawing.Bitmap(Path.Combine(blurDir,"intro0.png"))) {
+                var px=introFrame.GetPixel(20,20);
+                Assert((px.R+px.G+px.B)/3<160,"intro fade starts dark in export");
+            }
+            var fxSound=new Project{Fps=30,ClickSound=1,ZoomSound=1,SoundFxVolume=85};
+            fxSound.Clips.Add(new Clip(0,fxMedia.Duration));
+            fxSound.Clicks.Add(new Click{time=.5,kind="leftClick",location=new Location{x=.5,y=.5}});
+            string fxSoundPath=Path.Combine(fxDir,"fx-sound.mp4");
+            fxMedia.Export(fxSound,fxSoundPath,false,false,CancellationToken.None,null);
+            var fxProbe=Media.Probe(fxSoundPath);
+            Assert(fxProbe.Audio && Math.Abs(fxProbe.Duration-fxMedia.Duration)<.1,"operation and zoom sound effects export");
             }
             Media.Run("-f lavfi -i sine=frequency=550:duration=1 -af apad=pad_dur=1.6 -ar 16000 -ac 1 speech.wav",dir);
             var ranges=KeepRanges(old,SpeechIntervals(Path.Combine(dir,"speech.wav"),2.6));

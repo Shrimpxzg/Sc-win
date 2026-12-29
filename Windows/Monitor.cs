@@ -37,6 +37,13 @@ namespace DogSC {
                 var l=layer;
                 FrameworkElement el;
                 if (l.Kind=="mask" || l.Kind=="spot") el=new System.Windows.Shapes.Path { Fill=l.Kind=="mask"?Brushes.Black:Ink("#88000000") };
+                else if (l.Kind=="blur") {
+                    var frost=new LinearGradientBrush { StartPoint=new Point(0,0), EndPoint=new Point(1,1) };
+                    frost.GradientStops.Add(new GradientStop(Color.FromArgb(205,244,245,247),0));
+                    frost.GradientStops.Add(new GradientStop(Color.FromArgb(228,230,233,238),.5));
+                    frost.GradientStops.Add(new GradientStop(Color.FromArgb(205,248,249,250),1));
+                    el=new Border { Background=frost, CornerRadius=new CornerRadius(8), BorderBrush=Ink("#55FFFFFF"), BorderThickness=new Thickness(1) };
+                }
                 else if(l.Kind=="title") {
                     var label=new TextBlock {Foreground=Brushes.White,FontWeight=FontWeights.Bold,Text=l.Label,TextAlignment=TextAlignment.Center,TextWrapping=TextWrapping.Wrap};
                     el=new Border { Child=label, CornerRadius=new CornerRadius(8), Padding=new Thickness(12,5,12,5), Background=Brushes.Transparent };
@@ -44,14 +51,14 @@ namespace DogSC {
                 else {
                     string file=Path.Combine(Folder,l.File);
                     if(!File.Exists(file)) { Status("缺少素材  "+l.Label); continue; }
-                    if(l.Kind=="image") el=new Image { Source=Bitmap(file), Stretch=Stretch.UniformToFill };
+                    if(l.Kind=="image") el=new Border { Child=new Image { Source=Bitmap(file), Stretch=Stretch.UniformToFill } };
                     else {
                         var track=new MediaElement {LoadedBehavior=MediaState.Manual,UnloadedBehavior=MediaState.Manual,
                             ScrubbingEnabled=true,Stretch=Stretch.UniformToFill,IsMuted=!l.Sound,Volume=0 };
                         track.MediaFailed+=(s,e)=>Status("无法预览  "+l.Label);
                         track.MediaOpened+=(s,e)=>{ if(project!=null) {syncTracks=true; Preview();} };
                         track.Source=new Uri(file); track.Play(); track.Pause();
-                        el=track;
+                        el=new Border { Child=track };
                     }
                 }
                 el.MouseLeftButtonDown+=(s,e)=>{
@@ -66,6 +73,7 @@ namespace DogSC {
             if(cropMode) { PreviewCrop(); return; }
             Get<Canvas>("Overlays").Visibility=Visibility.Visible;
             Get<Canvas>("PointerPlane").Visibility=Visibility.Visible;
+            Get<Canvas>("MockupOverlay").Visibility=Visibility.Visible;
             var comp=new Composition(project,media,false);
             var view=Get<Grid>("Viewport"); var stage=Get<Grid>("Stage"); var screen=Get<Grid>("Screen");
             var matte=Get<Border>("Matte");
@@ -87,6 +95,8 @@ namespace DogSC {
                 matte.Effect=project.Shadow && (comp.Frame.Width!=comp.W || comp.Frame.Height!=comp.H)?
                     new DropShadowEffect {BlurRadius=h*.055,ShadowDepth=h*.012,Opacity=.45,Direction=270}:null;
                 screen.Clip=new RectangleGeometry(new Rect(0,0,screen.Width,screen.Height),comp.Radius*k,comp.Radius*k);
+                RenderMockup(comp,k);
+                screen.Effect=project.SoftFocus>.01?new BlurEffect { Radius=Math.Max(.4,project.SoftFocus/100.0*screen.Height*.012), KernelType=KernelType.Gaussian }:null;
                 lastW=w; lastH=h;
                 var vignette=Get<Border>("VignetteOverlay");
                 vignette.Width=screen.Width; vignette.Height=screen.Height;
@@ -119,12 +129,20 @@ namespace DogSC {
             Visible("Arrow",pointer!=null);Visible("Pulse",pointer!=null && pointer.Opacity>0);
             if(pointer!=null) {
                 var arrow=Get<System.Windows.Shapes.Path>("Arrow");
+                if((arrow.Tag as string)!=pointer.Shape) { arrow.Data=PointerShapes.Geometry(pointer.Shape); arrow.Tag=pointer.Shape; }
                 arrow.RenderTransform=new ScaleTransform(pointer.Size*k,pointer.Size*k);
-                Canvas.SetLeft(arrow,k*pointer.X);Canvas.SetTop(arrow,k*pointer.Y);
+                double anchorX,anchorY; PointerShapes.Anchor(pointer.Shape,out anchorX,out anchorY);
+                Canvas.SetLeft(arrow,k*pointer.X-pointer.Size*k*anchorX);
+                Canvas.SetTop(arrow,k*pointer.Y-pointer.Size*k*anchorY);
                 var ring=Get<Ellipse>("Pulse"); ring.Opacity=pointer.Opacity;
                 ring.Width=ring.Height=2*k*pointer.Ring;ring.StrokeThickness=Math.Max(1,k*pointer.Size*.075);
                 Canvas.SetLeft(ring,k*(pointer.X-pointer.Ring)); Canvas.SetTop(ring,k*(pointer.Y-pointer.Ring));
             }
+            var intro=Get<Border>("IntroOverlay");
+            if(project.IntroFade && position<.5) {
+                double u=Math.Max(0,Math.Min(1,position/.5));
+                intro.Width=w; intro.Height=h; intro.Opacity=1-(u*u*(3-2*u)); intro.Visibility=Visibility.Visible;
+            } else intro.Visibility=Visibility.Collapsed;
             double volume=Get<Slider>("Monitor").Value;
             player.Volume=Math.Min(1,project.Volume*volume);
             player.IsMuted=project.Mute || voice!=null;
@@ -134,6 +152,7 @@ namespace DogSC {
                 bool visible=l.Contains(source);
                 el.Visibility=visible?Visibility.Visible:Visibility.Hidden;
                 var track=el as MediaElement;
+                if(track==null && el is Border) track=((Border)el).Child as MediaElement;
                 if(track!=null) {
                     if(!visible) {
                         if(running.Remove(l)) track.Pause();
@@ -190,6 +209,13 @@ namespace DogSC {
                     double corner=Composition.Corner(l,box)*k;
                     el.Clip=new RectangleGeometry(new Rect(0,0,el.Width,el.Height),corner,corner);
                     el.RenderTransform=l.Mirror?new ScaleTransform(-1,1,el.Width/2,0):null;
+                    if(el is Border && (l.Kind=="image" || l.Kind=="video")) {
+                        var host=(Border)el;
+                        host.BorderThickness=new Thickness(l.Outline>0?Math.Max(1.5,box.Width*k*l.Outline/100.0):0);
+                        host.BorderBrush=Ui.Brush(string.IsNullOrEmpty(l.OutlineColor)?"#FFFFFF":l.OutlineColor);
+                        host.CornerRadius=new CornerRadius(corner);
+                        host.Effect=l.LayerShadow?new DropShadowEffect { BlurRadius=Math.Max(8,box.Height*k*.16), ShadowDepth=Math.Max(2,box.Height*k*.04), Direction=270, Opacity=.45, Color=Colors.Black }:null;
+                    }
                 }
             }
             syncTracks=false;
@@ -255,6 +281,38 @@ namespace DogSC {
             if(project!=null) Update();
             Status("已取消裁剪。");
         }
+        void RenderMockup(Composition comp,double k) {
+            var canvas=Get<Canvas>("MockupOverlay");
+            canvas.Children.Clear();
+            if(project.Mockup<=0) return;
+            canvas.Width=comp.W*k; canvas.Height=comp.H*k;
+            var r=comp.Frame; double x=r.X*k,y=r.Y*k,w=r.Width*k,h=r.Height*k,min=Math.Min(w,h);
+            if(project.Mockup==1) {
+                double b=Math.Max(4,min*.055);
+                var bevel=new Border { Width=w+b*2.2, Height=h+b*2.2, CornerRadius=new CornerRadius(Math.Max(4,comp.Radius*k+b*.7)),
+                    Background=new LinearGradientBrush(Ui.Brush("#2C2E34").Color,Ui.Brush("#141518").Color,90), BorderBrush=Ui.Brush("#464A52"), BorderThickness=new Thickness(1) };
+                Canvas.SetLeft(bevel,x-b*1.1); Canvas.SetTop(bevel,y-b*1.1); canvas.Children.Add(bevel);
+                var dot=new Ellipse { Width=Math.Max(4,b*.24), Height=Math.Max(4,b*.24), Fill=Ui.Brush("#50545C") };
+                Canvas.SetLeft(dot,x+w/2-b*.12); Canvas.SetTop(dot,y-b*.78); canvas.Children.Add(dot);
+                double baseY=y+h+b*.65;
+                var baseBar=new Border { Width=w+b*5.4, Height=Math.Max(5,b*1.15), CornerRadius=new CornerRadius(b*.32),
+                    Background=new LinearGradientBrush(Ui.Brush("#E0E2E7").Color,Ui.Brush("#9497A0").Color,90) };
+                Canvas.SetLeft(baseBar,x-b*2.7); Canvas.SetTop(baseBar,y+h+b*.55); canvas.Children.Add(baseBar);
+                var notch=new Border { Width=baseBar.Width*.16, Height=Math.Max(2,b*.22), CornerRadius=new CornerRadius(b*.1), Background=Ui.Brush("#787C86") };
+                Canvas.SetLeft(notch,x+w/2-notch.Width/2); Canvas.SetTop(notch,baseY-b*.1); canvas.Children.Add(notch);
+            } else {
+                double b=Math.Max(5,min*.065);
+                var outer=new Border { Width=w+2*b, Height=h+b*2.25, CornerRadius=new CornerRadius(Math.Max(6,comp.Radius*k+b*.95)),
+                    Background=new LinearGradientBrush(Ui.Brush("#2A2C32").Color,Ui.Brush("#101114").Color,90) };
+                Canvas.SetLeft(outer,x-b); Canvas.SetTop(outer,y-b*1.15); canvas.Children.Add(outer);
+                var speaker=new Border { Width=w*.22, Height=Math.Max(2,b*.2), CornerRadius=new CornerRadius(b*.1), Background=Ui.Brush("#484B54") };
+                Canvas.SetLeft(speaker,x+w/2-speaker.Width/2); Canvas.SetTop(speaker,y-b*.72); canvas.Children.Add(speaker);
+                var dot=new Ellipse { Width=Math.Max(4,b*.24), Height=Math.Max(4,b*.24), Fill=Ui.Brush("#545C6E") };
+                Canvas.SetLeft(dot,x+w/2+w*.17-b*.12); Canvas.SetTop(dot,y-b*.76); canvas.Children.Add(dot);
+                var side=new Border { Width=Math.Max(2,b*.34), Height=h*.14, CornerRadius=new CornerRadius(b*.12), Background=Ui.Brush("#34363C") };
+                Canvas.SetLeft(side,x+w+b*.1); Canvas.SetTop(side,y+h*.24); canvas.Children.Add(side);
+            }
+        }
         void PreviewCrop() {
             var view=Get<Grid>("Viewport"); var stage=Get<Grid>("Stage"); var screen=Get<Grid>("Screen"); var matte=Get<Border>("Matte");
             double k=Math.Min(view.ActualWidth/media.Width,view.ActualHeight/media.Height);
@@ -268,6 +326,8 @@ namespace DogSC {
             Get<TextBlock>("Subtitle").Visibility=Visibility.Collapsed;
             Get<Border>("VignetteOverlay").Visibility=Visibility.Collapsed;
             Get<Canvas>("PointerPlane").Visibility=Visibility.Collapsed;
+            Get<Canvas>("MockupOverlay").Visibility=Visibility.Collapsed;
+            Get<Border>("IntroOverlay").Visibility=Visibility.Collapsed;
             var overlay=Get<Canvas>("CropOverlay");
             overlay.Width=w; overlay.Height=h;
             RenderCropOverlay();
@@ -398,7 +458,10 @@ namespace DogSC {
                 glyph.VerticalAlignment=VerticalAlignment.Center;
                 row.Children.Add(glyph);
             }
-            row.Children.Add(new TextBlock { Text=name, FontSize=12, FontWeight=FontWeights.SemiBold, Foreground=Ui.Brush("#55565B"), VerticalAlignment=VerticalAlignment.Center });
+            string shown=Loc.T(name);
+            if(Loc.English && name.StartsWith("叠加 ")) shown="Overlay "+name.Substring(3);
+            else if(Loc.English && name.StartsWith("声音 ")) shown="Audio "+name.Substring(3);
+            row.Children.Add(new TextBlock { Text=shown, FontSize=12, FontWeight=FontWeights.SemiBold, Foreground=Ui.Brush("#55565B"), VerticalAlignment=VerticalAlignment.Center });
             return row;
         }
         Border AddPill(double x,double y,double width,double height,string text,string background,string foreground,object tag) {
@@ -588,8 +651,9 @@ namespace DogSC {
                 double bx=startT*unit, bw=Math.Max(1,(endT-startT)*unit);
                 bool tail=tailEnd>endT+0.02;
                 var body=new Border {
-                    Width=Math.Max(1,bw), Height=40, Background=Ui.Brush("#DCCBA7"), ToolTip="点击自动运镜，右击可移除",
+                    Width=Math.Max(1,bw), Height=40, Background=Ui.Brush(span.Manual?"#E7D3A4":"#DCCBA7"), ToolTip=span.Manual?"手动运镜片段，右击可移除":"点击自动运镜，右击可移除",
                     CornerRadius=new CornerRadius(10,tail?0:10,tail?0:10,10), ClipToBounds=true,
+                    BorderBrush=span.Manual?Ui.Brush("#B9812F"):Brushes.Transparent, BorderThickness=new Thickness(span.Manual?1.5:0),
                     Child=new TextBlock { Text=project.Zoom.ToString("0.0")+"×", FontSize=12, FontWeight=FontWeights.SemiBold, Foreground=Ui.Brush("#4E3D1B"),
                         HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center }
                 };
