@@ -31,30 +31,47 @@ namespace DogSC {
             var r = Bounds;
             if (Window != IntPtr.Zero) {
                 RECT b;
-                if (IsIconic(Window) || !GetClientRect(Window,out b))
+                int pid;
+                GetWindowThreadProcessId(Window,out pid);
+                if ((ProcessId!=0 && (ProcessId!=pid || !IsWindowVisible(Window))) || IsIconic(Window) || !GetClientRect(Window,out b))
                     throw new Exception("请先还原目标窗口，再刷新列表。");
                 r = new Rectangle(Origin(Window),new Size(b.right,b.bottom));
             }
             if (r.Width < 32 || r.Height < 32) throw new Exception("录制区域太小或不在屏幕内。");
             return new Rectangle(r.X,r.Y,r.Width/2*2,r.Height/2*2);
         }
-        public static IEnumerable<CaptureArea> Available() {
-            int n = 0, current = Process.GetCurrentProcess().Id;
-            foreach (var screen in Forms.Screen.AllScreens) {
-                var r = screen.Bounds;
-                yield return new CaptureArea { Name = "显示器 "+(++n)+(screen.Primary ? "  ·  主屏" : "")+"     "+r.Width+" × "+r.Height, Bounds = r };
+        public static IEnumerable<CaptureArea> Displays() {
+            int n=0;
+            foreach(var screen in Forms.Screen.AllScreens) {
+                var r=screen.Bounds;
+                yield return new CaptureArea {Name="显示器 "+(++n)+(screen.Primary?"  ·  主屏":"")+"     "+r.Width+" × "+r.Height,Bounds=r};
             }
-            foreach (var p in Process.GetProcesses()) {
-                CaptureArea area = null;
-                using (p) {
-                    try {
-                        if (p.Id != current && p.MainWindowHandle != IntPtr.Zero &&
-                            !IsIconic(p.MainWindowHandle) && p.MainWindowTitle.Length > 0)
-                            area = new CaptureArea {Name="窗口  ·  "+p.MainWindowTitle,Window=p.MainWindowHandle};
-                    } catch (InvalidOperationException) {}
-                }
-                if (area != null) yield return area;
-            }
+        }
+        public static IEnumerable<CaptureArea> Available() { return Displays().Concat(Windows()); }
+
+        delegate bool WindowCallback(IntPtr window,IntPtr data);
+        [DllImport("user32.dll")] static extern bool EnumWindows(WindowCallback callback,IntPtr data);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out int pid);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window,StringBuilder text,int length);
+        [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window,int key,out int value,int size);
+        public int ProcessId;
+        public string Title;
+        public static List<CaptureArea> Windows() {
+            int self=Process.GetCurrentProcess().Id;
+            var areas=new List<CaptureArea>();
+            var title=new StringBuilder(1024);
+            EnumWindows((h,data)=>{
+                int pid,cloaked;
+                RECT box;
+                GetWindowThreadProcessId(h,out pid);
+                if(pid==self || !IsWindowVisible(h) || IsIconic(h) || !GetClientRect(h,out box)
+                    || box.right<32 || box.bottom<32 || (DwmGetWindowAttribute(h,14,out cloaked,4)==0 && cloaked!=0)
+                    || GetWindowText(h,title,title.Capacity)==0 || title.ToString()=="Program Manager") return true;
+                areas.Add(new CaptureArea{Window=h,ProcessId=pid,Title=title.ToString(),Name="窗口  ·  "+title});
+                return true;
+            },IntPtr.Zero);
+            return areas;
         }
 
         public static CaptureArea Select() {
@@ -93,19 +110,26 @@ namespace DogSC {
         readonly byte[] zero = new byte[16384];
         public readonly string FileName;
         public Exception Error;
-        public Sound(bool system, string folder, Stopwatch time,string custom=null) {
+        readonly MMDevice endpoint;
+        public Sound(bool system, string folder, Stopwatch time,string custom=null,string deviceId=null) {
             clock = time;
             FileName = Path.Combine(folder,custom ?? (system ? "system.wav" : "mic.wav"));
-            input = system ? new WasapiLoopbackCapture() : new WasapiCapture();
             try {
+                if(!system && !string.IsNullOrEmpty(deviceId)) {
+                    using(var devices=new MMDeviceEnumerator()) endpoint=devices.GetDevice(deviceId);
+                    if(endpoint==null || endpoint.DataFlow!=DataFlow.Capture || endpoint.State!=DeviceState.Active)
+                        throw new IOException("所选麦克风已断开，请右键麦克风重新选择。");
+                    input=new WasapiCapture(endpoint);
+                } else input=system ? new WasapiLoopbackCapture() : new WasapiCapture();
                 writer = new WaveFileWriter(FileName,input.WaveFormat);
                 input.DataAvailable += OnAudio;
                 input.RecordingStopped += (s,e) => { if (e.Exception != null) Error = e.Exception; };
                 input.StartRecording();
-            } catch {
-                input.Dispose();
-                if (writer != null) writer.Dispose();
-                throw;
+            } catch(Exception ex) {
+                if(input!=null) input.Dispose();
+                if(endpoint!=null) endpoint.Dispose();
+                if(writer!=null) writer.Dispose();
+                throw new IOException((system?"系统声音":"麦克风")+"无法启动，请检查设备和权限。\n"+ex.Message,ex);
             }
         }
         void OnAudio(object sender,WaveInEventArgs e) {
@@ -125,6 +149,7 @@ namespace DogSC {
         public void Dispose() {
             input.StopRecording();
             input.Dispose();
+            if(endpoint!=null) endpoint.Dispose();
             if (writer.Length == 0) writer.Write(zero,0,writer.WaveFormat.BlockAlign);
             writer.Dispose();
         }
@@ -224,21 +249,7 @@ namespace DogSC {
         }
         Recorder face;
         bool cameraOnly;
-        public static List<string> Devices() {
-            var names=new List<string>();
-            var info=Media.Tool("ffmpeg","-hide_banner -list_devices true -f dshow -i dummy",AppDomain.CurrentDomain.BaseDirectory);
-            using(var proc=Process.Start(info)) {
-                string line;
-                while((line=proc.StandardError.ReadLine())!=null) {
-                    int start=line.IndexOf('"'),end=line.LastIndexOf('"');
-                    if (line.Contains("(video)") && start>=0 && end>start+1)
-                        names.Add(line.Substring(start+1,end-start-1));
-                }
-                proc.WaitForExit();
-            }
-            return names;
-        }
-        public void Start(bool system, bool mic, bool cursor, bool track, IntPtr control,string device=null,bool solo=false) {
+        public void Start(bool system, bool mic, bool cursor, bool track, IntPtr control,string device=null,bool solo=false,string micId=null) {
             cameraOnly=solo;
             if (solo) track=false;
             if (!solo && device!=null) {
@@ -255,7 +266,7 @@ namespace DogSC {
             drawPointer=Edit.Pointer=track && cursor;
             if(drawPointer) cursor=false;
             if (system) audio.Add(new Sound(true,dir,clock));
-            if (mic) audio.Add(new Sound(false,dir,clock));
+            if (mic) audio.Add(new Sound(false,dir,clock,null,micId));
             string source=solo?"-f dshow -rtbufsize 128M -i video="+Media.Q(device):"-f gdigrab -draw_mouse "+(cursor ? 1:0)+
                 " -framerate "+Edit.Fps+" -offset_x "+(target==IntPtr.Zero?bounds.Left:0)+" -offset_y "+(target==IntPtr.Zero?bounds.Top:0)+
                 " -video_size "+bounds.Width+"x"+bounds.Height+" -probesize 32 -analyzeduration 0 -i "+(target==IntPtr.Zero?"desktop":"hwnd="+target.ToInt64());
@@ -311,7 +322,7 @@ namespace DogSC {
                 string encoded=Path.ChangeExtension(file,".m4a");
                 Media.Run("-i "+file+" -ac 2 -ar 48000 -c:a aac -b:a 192k "+encoded,dir);
                 Edit.Layers.Add(new Layer {Kind="audio",File=encoded,Label=file=="mic.wav"?"麦克风":"系统声音",End=media.Duration});
-                Edit.Volume=0; // preview the editable stems instead of the fallback mix
+                Edit.SeparateAudio=true;
             }
             if (face!=null) {
                 try {

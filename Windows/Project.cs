@@ -13,6 +13,7 @@ namespace DogSC {
         public double Speed = 1;
         public double Length { get { return (End - Start)/Speed; } }
         public double At(double source) { return (source-Start)/Speed; }
+        public double Source(double local) { return Start+Math.Max(0,Math.Min(Length,local))*Speed; }
         public bool Contains(double source) { return source>=Start && source<End; }
         public Clip() {}
         public Clip(double a, double b) { Start = a; End = b; }
@@ -24,6 +25,7 @@ namespace DogSC {
         public double time;
         public Location location;
         public string kind;
+        public bool SkipZoom;
         public string[] modifiers = new string[0];
         public bool Valid() {
             return time >= 0 && location != null && location.x >= 0 && location.x <= 1 &&
@@ -35,7 +37,7 @@ namespace DogSC {
     public class Asset {
         public string File, Name;
         public double Origin, Duration;
-        public bool Audio, HasPointer;
+        public bool Audio, HasPointer, SeparateAudio;
         public static bool Safe(string file) {
             return file != null && Regex.IsMatch(file,@"^[a-zA-Z0-9_-]+\.(mp4|png|m4a|wav)$");
         }
@@ -82,6 +84,9 @@ namespace DogSC {
         public int CropH_Pixels(int height) { return Math.Max(2, Math.Min(height, 2 * (int)Math.Round(height * CropH / 2))); }
         public int CropX_Pixels(int width, int cropWidth) { return Math.Max(0, Math.Min(width - cropWidth, 2 * (int)Math.Round(width * CropX / 2))); }
         public int CropY_Pixels(int height, int cropHeight) { return Math.Max(0, Math.Min(height - cropHeight, 2 * (int)Math.Round(height * CropY / 2))); }
+        public string DisplayName;
+        public string PointerStyle;
+        public double IdleDelay=1.2, ClickOpacity=.9, ClickScale=1;
         public bool Shadow=true, Bilingual=true, Flip, Pointer, Smooth=true, HideIdle;
         public double PointerSize=1.25, PointerDelay;
         public int Feedback=1;
@@ -90,9 +95,20 @@ namespace DogSC {
         public double SoundFxVolume=60;
         public double SoftFocus;
         public bool IntroFade;
-        public Asset Find(double time) { return Assets.LastOrDefault(a=>a.Origin<=time+.0000001); }
-        public double Local(double source) { var a=Find(source); return source-(a==null?0:a.Origin); }
+        public Asset Find(double time) {
+            int lo=0,hi=Assets.Count;
+            while(lo<hi) {
+                int mid=lo+(hi-lo)/2;
+                if(Assets[mid].Origin<=time+.0000001) lo=mid+1; else hi=mid;
+            }
+            return lo==0?null:Assets[lo-1];
+        }
         public double Extent(double duration) { return Assets.Count==0 ? duration : Assets.Last().Origin+Assets.Last().Duration; }
+        // The fallback mix in a recording belongs to its source, not to the whole timeline.
+        public bool SeparateAudio;
+        public bool PrimaryAudio(Asset asset,bool original) {
+            return Volume>0 && (asset==null ? original && !SeparateAudio : asset.Audio && !asset.SeparateAudio);
+        }
         public bool HasAudio(bool original) { return !Mute && (original || Assets.Any(a=>a.Audio) || Layers.Any(x=>x.Sound && !x.Hidden)); }
         public Project Clone() { return Json().Deserialize<Project>(Json().Serialize(this)); }
         public int Version = 2;
@@ -107,7 +123,7 @@ namespace DogSC {
         public List<Click> Clicks = new List<Click>();
         public List<ZoomShot> Shots = new List<ZoomShot>();
         public List<Caption> Captions = new List<Caption>();
-        public double Duration { get { return Clips.Sum(c => c.Length); } }
+        public double Duration { get { return Offset(Clips.Count); } }
 
         public static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength = 32000000 }; }
         public static Project Load(string data, double duration) {
@@ -119,11 +135,10 @@ namespace DogSC {
                 if (p.Vignette < 0 || p.Vignette > 100) p.Vignette = 0;
                 if (p.Shots == null) p.Shots = new List<ZoomShot>();
                 p.Shots.RemoveAll(z => z == null || !z.Valid());
-                foreach (var shot in p.Shots) {
-                    shot.End = Math.Min(shot.End, duration);
-                    shot.Start = Math.Max(0, Math.Min(shot.Start, shot.End - .05));
-                }
-                p.Shots.RemoveAll(z => z.End - z.Start <= .04);
+                if(p.IdleDelay<.2 || p.IdleDelay>5) p.IdleDelay=1.2;
+                if(p.ClickOpacity<.05 || p.ClickOpacity>1) p.ClickOpacity=.9;
+                if(p.ClickScale<.4 || p.ClickScale>3) p.ClickScale=1;
+                if(p.PointerStyle!="arrow" && p.PointerStyle!="hand") p.PointerStyle=null;
                 p.Mockup = Math.Max(0, Math.Min(2, p.Mockup));
                 p.ClickSound = Math.Max(0, Math.Min(3, p.ClickSound));
                 p.ZoomSound = Math.Max(0, Math.Min(2, p.ZoomSound));
@@ -169,7 +184,35 @@ namespace DogSC {
                     throw new InvalidDataException("剪辑区间与素材不匹配。");
 
             }
+            double timelineEnd=p.Duration;
+            foreach(var shot in p.Shots) shot.End=Math.Min(shot.End,timelineEnd);
+            p.Shots.RemoveAll(z=>z.End-z.Start<=.04);
+            // Early v2 recordings zeroed the entire main track when creating these stems.
+            if(!p.SeparateAudio && p.Volume==0 && p.Layers.Any(l=>l.Sound && (l.File=="mic.m4a" || l.File=="system.m4a"))
+                && !data.Contains("\"SeparateAudio\"")) {
+                p.SeparateAudio=true;
+                p.Volume=1;
+                for(int i=0;i<p.Assets.Count;i++) {
+                    var a=p.Assets[i];
+                    if(a.Audio && a.Name=="续录 "+(i+1)) a.SeparateAudio=true;
+                }
+            }
             return p;
+        }
+
+        public Project ExportCopy(int segment) {
+            var copy=Clone();
+            if(segment>=0) {
+                double offset=Offset(segment);
+                var clip=copy.Clips[segment];
+                copy.Clips=new List<Clip>{clip};
+                foreach(var shot in copy.Shots) {
+                    shot.Start=Math.Max(0,shot.Start-offset);
+                    shot.End=Math.Min(clip.Length,shot.End-offset);
+                }
+                copy.Shots.RemoveAll(s=>s.End-s.Start<=.01);
+            }
+            return copy;
         }
 
         public void Save(string file) {
@@ -190,17 +233,27 @@ namespace DogSC {
             return result.OrderBy(e => e.time).ToList();
         }
 
-        public double Offset(int i) { return Clips.Take(i).Sum(c => c.Length); }
+        public double Offset(int i) {
+            double offset=0;
+            for(int n=0;n<i && n<Clips.Count;n++) offset+=Clips[n].Length;
+            return offset;
+        }
         public int Index(double t) {
+            double offset;
+            return Index(t,out offset);
+        }
+        public int Index(double t,out double offset) {
+            offset=0;
             for (int i = 0; i < Clips.Count - 1; i++) {
-                if (t < Clips[i].Length - 0.000001) return i;
-                t -= Clips[i].Length;
+                double length=Clips[i].Length;
+                if (t < length - 0.000001) return i;
+                t-=length; offset+=length;
             }
             return Clips.Count - 1;
         }
         public double Source(double t) {
-            int i = Index(t);
-            return Clips[i].Start + Math.Max(0, Math.Min(Clips[i].Length, t - Offset(i)))*Clips[i].Speed;
+            double offset;
+            return Clips[Index(t,out offset)].Source(t-offset);
         }
         public double Output(double source) {
             double t = 0;
@@ -211,14 +264,15 @@ namespace DogSC {
             return -1;
         }
         public bool Cut(double t, string key) {
-            int i = Index(t);
+            double offset;
+            int i = Index(t,out offset);
             var c = Clips[i];
             if (key == "D") {
                 if (Clips.Count == 1) return false;
                 Clips.RemoveAt(i);
                 return true;
             }
-            double at = Math.Round(Source(t) * Fps) / Fps;
+            double at = Math.Round(c.Source(t-offset) * Fps) / Fps;
             if (at <= c.Start + 0.00001 || at >= c.End - 0.00001) return false;
             if (key == "S") Clips.Insert(i + 1, new Clip(at, c.End) {Speed=c.Speed});
             if (key == "Q") c.Start = at;
@@ -231,10 +285,11 @@ namespace DogSC {
         }
         // Captions use source time internally so ripple deletes also trim text.
         public IEnumerable<Caption> MapCaptions(bool toSource, IEnumerable<Caption> input) {
+            var items=input as Caption[] ?? input.ToArray();
             double offset = 0;
             foreach (var clip in Clips) {
                 double start = toSource ? offset : clip.Start;
-                foreach (var item in input) {
+                foreach (var item in items) {
                     double a = Math.Max(item.Start, start), b = Math.Min(item.End, start + (toSource?clip.Length:clip.End-clip.Start));
                     if (b <= a) continue;
                     Func<double,double> map = value => toSource ? clip.Start + (value-offset)*clip.Speed : offset+clip.At(value);

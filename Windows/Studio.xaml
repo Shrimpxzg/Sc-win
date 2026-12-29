@@ -670,6 +670,24 @@
       </Setter>
     </Style>
 
+    <Style x:Key="PickerCard" TargetType="Button">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="BorderBrush" Value="#E2E2DE"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Panel" CornerRadius="14" Padding="9" BorderThickness="2" BorderBrush="{TemplateBinding BorderBrush}" Background="{TemplateBinding Background}">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Panel" Property="BorderBrush" Value="#B9812F"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Panel" Property="BorderBrush" Value="#B9812F"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Panel" Property="Background" Value="#F3EADB"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <!-- 右键菜单 -->
     <Style x:Key="MenuBox" TargetType="ContextMenu">
       <Setter Property="OverridesDefaultStyle" Value="True"/>
@@ -691,11 +709,15 @@
         <Setter.Value>
           <ControlTemplate TargetType="MenuItem">
             <Border x:Name="Bd" Background="Transparent" CornerRadius="7" Padding="10,7">
-              <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+              <DockPanel>
+                <TextBlock x:Name="Tick" Width="22" Foreground="#98651D" VerticalAlignment="Center"/>
+                <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+              </DockPanel>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bd" Property="Background" Value="#F4F4F2"/></Trigger>
-              <Trigger Property="IsChecked" Value="True"><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="Tick" Property="Text" Value="✓"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value=".56"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -767,7 +789,7 @@
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <Image x:Name="Logo" Width="26" Height="26" Margin="0,0,8,0"/>
             <TextBlock x:Name="Brand" Text="DogSC" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
-            <Button x:Name="Open" Style="{StaticResource BtnIcon}" ToolTip="打开工程 / 视频 Ctrl+O" Margin="0,0,6,0">
+            <Button x:Name="Open" Style="{StaticResource BtnIcon}" ToolTip="项目库 · Ctrl+O 打开文件" Margin="0,0,6,0">
               <Viewbox Width="19" Height="19"><Canvas Width="24" Height="24"><Path Style="{StaticResource Ico}" Data="{StaticResource G_Folder}"/></Canvas></Viewbox>
             </Button>
             <TextBlock x:Name="Title" Text="录制" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="380"/>
@@ -793,9 +815,10 @@
                   <TextBlock Text="录制范围" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
                 </DockPanel>
                 <Grid>
-                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <ComboBox x:Name="Sources" Height="36" MaxDropDownHeight="300"/>
-                  <Button x:Name="Region" Grid.Column="1" Style="{StaticResource Btn}" Height="36" Margin="10,0,0,0" Padding="12,0">
+                  <Button x:Name="ChooseWindow" Grid.Column="1" Content="选择窗口" Style="{StaticResource Btn}" Height="36" Margin="10,0,0,0" Padding="12,0"/>
+                  <Button x:Name="Region" Grid.Column="2" Style="{StaticResource Btn}" Height="36" Margin="10,0,0,0" Padding="12,0">
                     <StackPanel Orientation="Horizontal">
                       <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24"><Path Style="{StaticResource Ico}" Data="{StaticResource G_Area}"/></Canvas></Viewbox>
                       <TextBlock Text="框选区域" Margin="6,0,0,0" VerticalAlignment="Center"/>
@@ -818,6 +841,9 @@
                     <TextBlock Text="声音" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,4"/>
                     <CheckBox x:Name="Loopback" Content="系统声音" Style="{StaticResource Switch}"/>
                     <CheckBox x:Name="Mic" Content="麦克风" Style="{StaticResource Switch}"/>
+                    <Button x:Name="MicDevice" Style="{StaticResource BtnGhost}" Padding="4,0" Height="28" HorizontalContentAlignment="Left">
+                      <TextBlock x:Name="MicLabel" Text="系统默认麦克风 ▾" TextTrimming="CharacterEllipsis" FontSize="12"/>
+                    </Button>
                   </StackPanel>
                   <StackPanel Grid.Column="2">
                     <TextBlock Text="鼠标" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,4"/>
@@ -841,8 +867,10 @@
                       <TextBlock Text="设备" FontSize="12" Foreground="#55565B" Margin="2,0,0,6"/>
                       <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <ComboBox x:Name="CameraDevice" IsEnabled="False" ToolTip="摄像头或采集卡"/>
-                        <Button x:Name="CamPreview" Grid.Column="1" Content="预览" Style="{StaticResource Btn}" Height="34" Padding="10,0" Margin="8,0,0,0" ToolTip="实时查看摄像头画面"/>
+                        <Button x:Name="CameraDevice" Style="{StaticResource Btn}" Height="34" ToolTip="摄像头或采集卡">
+                          <TextBlock x:Name="CameraLabel" Text="选择摄像头 ▾" TextTrimming="CharacterEllipsis"/>
+                        </Button>
+                        <Button x:Name="CamPreview" Grid.Column="1" Content="预览" Style="{StaticResource Btn}" Height="34" Padding="10,0" Margin="8,0,0,0" ToolTip="预览摄像头 · 右键选择设备"/>
                       </Grid>
                     </StackPanel>
                     <StackPanel Grid.Column="2">
@@ -896,7 +924,7 @@
                     <Button x:Name="TrimEnd" Style="{StaticResource Tool}" ToolTip="裁掉片段结尾  W">
                       <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Path Style="{StaticResource Ico}" Data="M15,5 V19 M10,8 L13,12 L10,16 M4,7 L7,12 L4,17"/></Canvas></Viewbox>
                     </Button>
-                    <Button x:Name="Remove" Style="{StaticResource Tool}" ToolTip="删除当前片段  D">
+                    <Button x:Name="Remove" Style="{StaticResource Tool}" ToolTip="删除所选项  D">
                       <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Path Style="{StaticResource Ico}" Data="{StaticResource G_Trash}"/></Canvas></Viewbox>
                     </Button>
                     <Button x:Name="Mark" Style="{StaticResource Tool}" ToolTip="添加或移除标记  M">
@@ -921,7 +949,7 @@
                     </Button>
                   </StackPanel>
                   <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="Prev" Style="{StaticResource Tool}" ToolTip="上一帧  ←">
+                    <Button x:Name="Prev" Style="{StaticResource Tool}" ToolTip="上一个剪辑点、标记或运镜">
                       <Canvas Width="18" Height="18">
                         <Path Fill="#55565B" Data="M13.5,4.5 L6.75,9 L13.5,13.5 Z"/>
                         <Path Stroke="#55565B" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M5.25,4.5 V13.5"/>
@@ -930,7 +958,7 @@
                     <Button x:Name="Play" Style="{StaticResource ToolPlay}" ToolTip="播放 / 暂停  空格" Margin="2,0">
                       <Viewbox Width="16" Height="16"><Canvas Width="24" Height="24"><Path Style="{StaticResource IcoFill}" Data="{StaticResource G_Play}"/></Canvas></Viewbox>
                     </Button>
-                    <Button x:Name="Next" Style="{StaticResource Tool}" ToolTip="下一帧  →">
+                    <Button x:Name="Next" Style="{StaticResource Tool}" ToolTip="下一个剪辑点、标记或运镜">
                       <Canvas Width="18" Height="18">
                         <Path Fill="#55565B" Data="M4.5,4.5 L11.25,9 L4.5,13.5 Z"/>
                         <Path Stroke="#55565B" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M12.75,4.5 V13.5"/>
@@ -1389,7 +1417,7 @@
             <Button x:Name="Resume" Style="{StaticResource BtnRound}" ToolTip="继续剪辑上次的工程" Visibility="Collapsed">
               <Viewbox Width="20" Height="20"><Canvas Width="24" Height="24"><Path Style="{StaticResource Ico}" Data="{StaticResource G_Play}"/></Canvas></Viewbox>
             </Button>
-            <Button x:Name="QuickOpen" Style="{StaticResource BtnRound}" ToolTip="打开工程 / 视频  Ctrl+O">
+            <Button x:Name="QuickOpen" Style="{StaticResource BtnRound}" ToolTip="项目库 · Ctrl+O 打开文件">
               <Viewbox Width="20" Height="20"><Canvas Width="24" Height="24"><Path Style="{StaticResource Ico}" Data="{StaticResource G_Folder}"/></Canvas></Viewbox>
             </Button>
             <Button x:Name="Notes" Style="{StaticResource BtnRound}" ToolTip="悬浮提词器">
@@ -1433,7 +1461,7 @@
             <TextBlock x:Name="RecTime" Text="00:00.00" FontFamily="Consolas, Cascadia Mono" FontWeight="Bold" FontSize="21" VerticalAlignment="Center" MinWidth="98"/>
             <Border Width="1" Height="34" Background="#14000000" Margin="14,0,0,0"/>
           </StackPanel>
-          <TextBlock Text="正在录制" FontSize="12" Foreground="#8A8B90" VerticalAlignment="Center" Margin="16,0,0,0"/>
+          <TextBlock x:Name="BarStatus" Text="正在录制" FontSize="12" Foreground="#8A8B90" VerticalAlignment="Center" Margin="16,0,0,0"/>
         </DockPanel>
       </Border>
     </Border>

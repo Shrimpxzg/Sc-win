@@ -37,7 +37,12 @@ namespace DogSC {
         void Visible(string name,bool show) { Get<UIElement>(name).Visibility = show ? Visibility.Visible : Visibility.Collapsed; }
         bool Checked(string name) { return Get<CheckBox>(name).IsChecked == true; }
         void Text(string name,string value) { Get<TextBlock>(name).Text = value; }
-        void Status(string value) { lastStatus=Loc.T(value); Text("Status",lastStatus); }
+        readonly DispatcherTimer statusTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(4)};
+        void Status(string value) {
+            lastStatus=Loc.T(value); Text("Status",lastStatus);
+            Visible("StatusHost",true); statusTimer.Stop();
+            if(project!=null) statusTimer.Start();
+        }
         void Clicked(string name,Action action) { Get<Button>(name).Click += (s,e) => action(); }
         static Stream Resource(string name) { return Assembly.GetExecutingAssembly().GetManifestResourceStream(name); }
         void Error(Exception e) { MessageBox.Show(win,e.Message,"DogSC",MessageBoxButton.OK,MessageBoxImage.Warning); }
@@ -52,14 +57,18 @@ namespace DogSC {
             Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
             bool test = args.Length == 1 && args[0]=="--test";
             try {
+                if(test) AppSettings.TestFolder=TestFile("profile-"+Guid.NewGuid().ToString("N").Substring(0,8));
                 var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
                 var studio = new Studio();
                 app.MainWindow = studio.win;
-                if (test) return studio.Test();
+                if(test) {
+                    SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
+                    return studio.Test();
+                }
                 app.DispatcherUnhandledException += (s,e) => { e.Handled = true; studio.Error(e.Exception); };
                 return app.Run();
             } catch (Exception ex) {
-                if (test) File.WriteAllText(TestFile("test.log"),ex.ToString());
+                if (test) File.AppendAllText(TestFile("test.log"),ex.ToString());
                 else MessageBox.Show(ex.ToString(),"DogSC");
                 return 1;
             }
@@ -87,9 +96,20 @@ namespace DogSC {
             ((Grid)win.FindName("Root")).Children.Remove(bar);
             host.Children.Add(quick); host.Children.Add(bar);
             quickWin.Content=host;
-            quickWin.Closing += (s,e) => { if(win.IsVisible) return; };
+            bool exiting=false;
+            quickWin.Closing += (s,e) => {
+                if(exiting) return;
+                e.Cancel=true;
+                if(counting) { abortCountdown=true; return; }
+                // WPF forbids hiding or closing this window again inside Closing.
+                if(Recording) RequestStop();
+                else if(!busy) win.Dispatcher.BeginInvoke(new Action(()=>{
+                    if(!exiting && !busy && !Recording) win.Close();
+                }));
+            };
             hwnd = new WindowInteropHelper(win).EnsureHandle();
             HwndSource.FromHwnd(hwnd).AddHook(HotKey);
+            statusTimer.Tick+=(s,e)=>{ statusTimer.Stop(); Visible("StatusHost",false); };
             LoadSettings();
             win.PreviewKeyDown += (s,e) => { if(settingsOpen && e.Key==Key.Escape) { CloseSettings(); e.Handled=true; } };
             Get<ComboBox>("Sources").SelectionChanged += (s,e) => {
@@ -99,20 +119,11 @@ namespace DogSC {
                     "开启运镜会记录区域内的点击。显示光标时同时保存光标轨迹，供剪辑台调整。");
             };
             Clicked("Refresh",Refresh);
-            Clicked("Region",async delegate {
-                win.Hide();
-                try {
-                    await Task.Delay(180);
-                    var area = CaptureArea.Select();
-                    if (area != null) {
-                        var list = Get<ComboBox>("Sources");
-                        list.Items.Add(area); list.SelectedItem = area;
-                    }
-                } finally { win.Show(); win.Activate(); }
-            });
+            Clicked("Region",PickRegion);
+            Clicked("ChooseWindow",PickWindow);
             Clicked("Change",delegate {
                 using (var dialog = new Forms.FolderBrowserDialog { Description="选择录屏工程保存位置", SelectedPath=root }) {
-                    if (dialog.ShowDialog()==Forms.DialogResult.OK) { root=dialog.SelectedPath; Text("Directory",root); }
+                    if (dialog.ShowDialog()==Forms.DialogResult.OK) { root=dialog.SelectedPath; Text("Directory",root); RememberRecordDefaults(); }
                 }
             });
             Action reveal=delegate {
@@ -121,39 +132,31 @@ namespace DogSC {
                 Process.Start("explorer.exe",Media.Q(folder));
             };
             Clicked("Folder",reveal); Clicked("SetupFolder",reveal);
-            Clicked("Open",Open); Clicked("SetupOpen",Open);
+            Clicked("Open",ShowLibrary); Clicked("SetupOpen",Open);
+            Get<TextBlock>("Title").MouseLeftButtonDown+=(s,e)=>RenameProject();
             Clicked("Start",Start); Clicked("Stop",Stop); Clicked("Hold",Hold); Clicked("AddMark",AddMark);
             Clicked("CamPreview",PreviewCamera);
             Clicked("New",delegate { if (Save()) Setup(); });
             Clicked("Cancel",delegate { if (export != null) export.Cancel(); });
             win.Closing += (s,e) => {
+                if(counting) { e.Cancel=true; abortCountdown=true; return; }
                 if (voice!=null) { e.Cancel=true; StopVoice(); return; }
+                if (Recording) { e.Cancel=true; RequestStop(); return; }
                 if (busy) { e.Cancel=true; return; }
-                if (Recording) { e.Cancel=true; Stop(); return; }
                 if (!Save() && MessageBox.Show(win,"无法保存。仍要退出吗？","DogSC",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) {
                     e.Cancel=true; return;
                 }
-                timer.Stop(); ResetLayers(); StopMcp(); CloseSettings();
+                cameraRequest++; ClosePreview(); timer.Stop(); ResetLayers(); StopMcp(); CloseSettings();
                 player.Close();
             };
-            win.Closed += (s,e) => { StopMcp(); if(quickWin!=null) { quickWin.Topmost=false; quickWin.Close(); } };
+            win.Closed += (s,e) => { exiting=true; quickWin.Close(); };
             timer.Tick += (s,e) => {
                 if (recorder != null && !busy) {
                     Text("RecTime",ShortTime(recorder.Time+(firstEdit==null?0:firstEdit.Duration)));
                     if (recorder.Exited) Stop();
                 } else if (playing) Tick();
             };
-            Get<ComboBox>("CameraMode").SelectionChanged+=async (s,e)=>{
-                var combo=Get<ComboBox>("CameraDevice");
-                int mode=Get<ComboBox>("CameraMode").SelectedIndex;
-                combo.IsEnabled=mode>0;
-                Get<ComboBox>("Sources").IsEnabled=mode!=2;
-                if(mode>0 && combo.Items.Count==0) {
-                    var devices=await Task.Run(()=>Recorder.Devices());
-                    combo.ItemsSource=devices; combo.SelectedIndex=devices.Count>0?0:-1;
-                    if (devices.Count==0) Status("没有找到 DirectShow 摄像头或采集卡。");
-                }
-            };
+            BindInputs();
             win.PreviewKeyDown+=(s,e)=>{
                 if(!counting) return;
                 if(e.Key==Key.Escape) abortCountdown=true;
@@ -161,8 +164,6 @@ namespace DogSC {
                 e.Handled=true;
             };
             Get<ComboBox>("Rate").SelectionChanged+=(s,e)=>QuickState();
-            Get<CheckBox>("Loopback").Click+=(s,e)=>QuickState();
-            Get<CheckBox>("Mic").Click+=(s,e)=>QuickState();
             BindEditor();
             BindPanels(); BindQuick(); BindSettings(); Clicked("Notes",Notes);Clicked("Memo",Notes);
             if(settingsData.McpEnabled) StartMcp();
@@ -172,8 +173,19 @@ namespace DogSC {
         }
         void Refresh() {
             var list = Get<ComboBox>("Sources");
+            var prior=list.SelectedItem as CaptureArea;
+            var areas=CaptureArea.Available().ToList();
+            if(prior!=null && AreaKind(prior)=="area") areas.Add(prior);
             list.Items.Clear();
-            foreach (var item in CaptureArea.Available()) list.Items.Add(item);
+            foreach(var item in areas) list.Items.Add(item);
+            if(prior!=null) {
+                var match=areas.FirstOrDefault(a=>prior.Window!=IntPtr.Zero ? a.Window==prior.Window && a.ProcessId==prior.ProcessId : a.Name==prior.Name && a.Bounds==prior.Bounds);
+                if(match!=null) { list.SelectedItem=match; return; }
+                if(prior.Window!=IntPtr.Zero) {
+                    Text("Hint","目标窗口已关闭或最小化，请重新选择录制范围。");
+                    return;
+                }
+            }
             list.SelectedIndex = 0;
         }
         void Layout(bool editing) {
@@ -187,6 +199,8 @@ namespace DogSC {
             Visible("EditorActions",editing); Visible("SetupActions",!editing);
             if(!editing && quickWin!=null) { try { CloseExportDialog(); } catch(Exception) { } try { CloseShortcuts(); } catch(Exception) { } try { ExitCrop(); } catch(Exception) { } }
             Visible("Logo",!editing); Visible("Brand",!editing); Visible("Open",editing); Visible("SaveState",editing);
+            Get<TextBlock>("Title").ToolTip=editing?"点击修改项目名称":null;
+            Get<TextBlock>("Title").Cursor=editing?Cursors.Hand:Cursors.Arrow;
             Get<TextBlock>("Title").FontSize=editing?15:13;
             Get<TextBlock>("Title").FontWeight=editing?FontWeights.SemiBold:FontWeights.Normal;
             Get<TextBlock>("Title").Foreground=Ui.Brush(editing?"#1D1D1F":"#55565B");
@@ -205,7 +219,7 @@ namespace DogSC {
         }
         void Setup() {
             if(media!=null) { recent=media; recentTime=position; }
-            Pause(); ResetLayers(); player.Close(); media = null; project = null;
+            Pause(); ResetLayers(); ResetPreviews(); player.Close(); media = null; project = null;
             Layout(false);
             Refresh(); Text("Directory",root); Text("Title","录制");
             Status("Ctrl + Alt + R  停止录制      Ctrl + Alt + M  添加标记");
@@ -234,7 +248,11 @@ namespace DogSC {
             }
             return IntPtr.Zero;
         }
-        void AddMark() { if (recorder!=null && !busy) recorder.Edit.Marks.Add(recorder.Time); }
+        void AddMark() {
+            if(recorder==null || busy) return;
+            recorder.Edit.Marks.Add(recorder.Time);
+            Text("BarStatus","标记 "+(recorder.Edit.Marks.Count+(firstEdit==null?0:firstEdit.Marks.Count)));
+        }
         void Bar(bool on) {
             Visible("Quick",false); Visible("Bar",on);
             if (on) {
@@ -248,7 +266,7 @@ namespace DogSC {
                 if(!quickWin.IsVisible) quickWin.Show();
                 quickWin.Activate();
                 Get<FrameworkElement>("Bar").MouseLeftButtonDown += Drag;
-                Text("RecTime","00:00.00");
+                Text("RecTime","00:00.00"); Text("BarStatus","正在录制");
                 if (!SetWindowDisplayAffinity(new WindowInteropHelper(quickWin).Handle,0x11) && keyStop) quickWin.WindowState=WindowState.Minimized;
             } else {
                 if(memo!=null) memo.Show();
@@ -256,6 +274,7 @@ namespace DogSC {
                 Get<FrameworkElement>("Bar").MouseLeftButtonDown -= Drag;
                 quickWin.Topmost=false;
                 quickWin.Hide();
+                quickWin.WindowState=WindowState.Normal;
                 Layout(false);
                 if (keyStop) UnregisterHotKey(hwnd,1);
                 if (keyMark) UnregisterHotKey(hwnd,2);
@@ -269,9 +288,10 @@ namespace DogSC {
             try {
                 RememberRecordDefaults();
                 var area = Get<ComboBox>("Sources").SelectedItem as CaptureArea;
-                if (area==null) return;
                 int mode=Get<ComboBox>("CameraMode").SelectedIndex;
-                string device=mode==0?null:Get<ComboBox>("CameraDevice").SelectedItem as string;
+                if(mode!=2 && area==null) throw new IOException("请先选择录制范围。");
+                string device=mode==0 || selectedCamera==null ? null : selectedCamera.Id;
+                string micId=settingsData.MicId;
                 if(mode!=0 && device==null) throw new IOException("请选择可用的摄像头。");
                 var rect = mode==2 ? new System.Drawing.Rectangle(0,0,640,480) : area.Resolve();
                 keyStop = RegisterHotKey(hwnd,1,0x4003,0x52);
@@ -285,30 +305,36 @@ namespace DogSC {
                 for(int k=seconds*10;k>0 && !abortCountdown && !skipCountdown;k--) {
                     Text("Message",((k+9)/10)+" 秒后开始   ·   Enter 跳过，Esc 取消"); await Task.Delay(100);
                 }
+                if(!abortCountdown) {
+                    ClosePreview();
+                    Bar(true); Visible("Busy",false);
+                    await Task.Delay(250);
+                }
                 counting=false;
                 if(abortCountdown) { Bar(false); Wait(null); return; }
                 folder = NewFolder();
-                Bar(true); Visible("Busy",false);
-                await Task.Delay(250);
                 capturePart=dir=>{
-                    recorder=new Recorder(dir,rect,Fps,area.Window,settingsData!=null && settingsData.CameraBeauty);
-                    recorder.Start(Checked("Loopback"),Checked("Mic"),Checked("Cursor"),Checked("Track"),hwnd,device,mode==2);
+                    if(mode!=2) rect=area.Resolve();
+                    recorder=new Recorder(dir,rect,Fps,mode==2?IntPtr.Zero:area.Window,settingsData!=null && settingsData.CameraBeauty);
+                    recorder.Start(Checked("Loopback"),Checked("Mic"),Checked("Cursor"),Checked("Track"),new WindowInteropHelper(quickWin).Handle,device,mode==2,micId);
                 };
                 capturePart(folder);
                 Wait(null);
             } catch (Exception e) {
                 if (recorder!=null) recorder.Dispose();
-                recorder=null; Bar(false); Wait(null); Error(e);
+                counting=false; recorder=null; Bar(false); Wait(null); Error(e);
             }
         }
-        async void Open() {
+        void Open() {
             if (busy || !Save()) return;
             Pause();
             var dialog = new OpenFileDialog { Title="打开 Windows 工程、旧版工程的 project.json 或视频",
                 Filter="DogSC 工程与视频|*.dogscwin;project.json;*.mp4;*.mov;*.mkv;*.webm;*.avi|Windows 工程|*.dogscwin|Mac 或社区版工程|project.json|视频|*.mp4;*.mov;*.mkv;*.webm;*.avi" };
             if (Directory.Exists(root)) dialog.InitialDirectory=root;
-            if (dialog.ShowDialog(win)!=true) return;
-            string file = dialog.FileName;
+            if(dialog.ShowDialog(quickWin.IsVisible?quickWin:win)==true) OpenFile(dialog.FileName);
+        }
+        async void OpenFile(string file) {
+            cameraRequest++; ClosePreview();
             if(Get<Border>("Quick").IsVisible) Layout(false);
             Wait("正在读取素材…");
             try {

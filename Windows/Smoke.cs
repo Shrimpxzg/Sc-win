@@ -35,19 +35,107 @@ namespace DogSC {
             png.Frames.Add(BitmapFrame.Create(surface));
             using (var output = File.Create(TestFile(name))) png.Save(output);
         }
+        void TestSplitAudio(string sample,string dir) {
+            Assert(project.SeparateAudio && project.Volume==1,"recording suppresses only its own fallback mix");
+            ImportTrack("main",sample);
+            for(int k=0;k<150 && busy;k++) Pump(100);
+            Assert(!busy && project.Clips.Count==2 && Save(),"append video with audio to recording and save");
+            var edit=Project.Load(File.ReadAllText(EditPath),media.Duration);
+            Load(media,edit); Pump(220);
+            Seek(.2);
+            bool muted=player.IsMuted;
+            var stem=LayerPlayer(elements[edit.Layers[0]]);
+            TogglePlay(); Pump(120); Pause();
+            double paused=stem.Position.TotalSeconds;
+            Pump(150);
+            Assert(Math.Abs(stem.Position.TotalSeconds-paused)<.06,"pause stops wrapped audio player");
+            Update();
+            Assert(stem==LayerPlayer(elements[edit.Layers[0]]),"unchanged overlay keeps its decoder");
+            var row=clipRows[0]; var oldHead=head;
+            Seek(media.Duration+.3);
+            Assert(muted && !player.IsMuted && player.Volume>0 && active==1 && oldHead==head && row==clipRows[0],
+                "preview switches audio without rebuilding timeline at cut");
+            var joined=edit.Clone();
+            foreach(var l in joined.Layers) if(l.Sound) l.Hidden=true;
+            string output=Path.Combine(dir,"joined.mp4");
+            media.Export(joined,output,false,false,CancellationToken.None,null);
+            var peaks=WaveformCache.PeaksDirect(output);
+            Assert(peaks.Skip(8).Take(35).Max()<.01 && peaks.Skip((int)(media.Duration*60)+12).Take(60).Max()>.15,
+                "muted stems have no fallback bleed and appended clip has audible samples");
+            joined.Clips.Reverse();
+            joined.Clips.RemoveAt(1);
+            output=Path.Combine(dir,"segment.mp4");
+            media.Export(joined,output,false,false,CancellationToken.None,null);
+            Assert(WaveformCache.PeaksDirect(output).Max()>.15,"reordered appended segment exports audible samples");
+            joined.Volume=0;
+            var quiet=Project.Load(Project.Json().Serialize(joined),media.Duration);
+            Assert(quiet.Volume==0 && !quiet.PrimaryAudio(quiet.Assets[0],true),"explicit zero gain survives project reload");
+            var legacy=Project.Load(@"{""Volume"":0,""Clips"":[{""End"":1}],""Layers"":[{""Kind"":""audio"",""Label"":""麦克风"",""File"":""mic.m4a"",""End"":1}]}",1);
+            Assert(legacy.SeparateAudio && legacy.Volume==1,"legacy split recording migration");
+        }
+        void TestCache(Media video,string dir,string mixed) {
+            string folder=Path.Combine(dir,"cache"), file=Path.Combine(dir,"cached.mp4");
+            string audio=Path.Combine(Path.GetDirectoryName(video.PathName),"check.m4a");
+            File.Copy(Path.Combine(mixed,"mic.m4a"),audio);
+            var edit=new Project{Volume=0};
+            edit.Clips.Add(new Clip(0,1.5));
+            edit.Layers.Add(new Layer{Kind="audio",File="check.m4a",Label="test",End=1.5});
+            var token=CancellationToken.None;
+            Func<string> run=()=>RenderCache.Export(folder,video,edit,file,false,false,token,null);
+            string key=RenderCache.Key(video,edit,false,false,token);
+            Assert(key!=RenderCache.Key(video,edit,false,true,token) && key!=RenderCache.Key(video,edit,true,false,token),
+                "codec and hardware choices change cache key");
+            run();
+            Assert(run().Contains("复用") && WaveformCache.PeaksDirect(file).Skip(55).Take(15).Max()>.15,
+                "unchanged render cache restores verified output");
+            var entry=Path.Combine(folder,key+".mp4");
+            File.WriteAllText(entry,"damaged");
+            Assert(!run().Contains("复用") && Media.Probe(file).Audio,"damaged cache is rejected and rebuilt");
+            File.Copy(Path.Combine(mixed,"system.m4a"),audio,true);
+            Assert(!run().Contains("复用") && WaveformCache.PeaksDirect(file).Skip(55).Take(15).Max()<.01,
+                "same-name audio replacement changes decoded cached export");
+            var prior=File.ReadAllBytes(file);
+            try {
+                RenderCache.Export(folder,video,edit,file,false,false,new CancellationToken(true),null);
+                throw new Exception("Cache cancellation ignored");
+            } catch(OperationCanceledException) {
+                Assert(prior.SequenceEqual(File.ReadAllBytes(file)),"cache cancellation preserves destination bytes");
+            }
+            string assets=Path.GetDirectoryName(video.PathName);
+            Media.Run("-f lavfi -i color=red:s=640x360:r=30:d=1 -c:v libx264 -threads 2 red.mp4",assets);
+            Media.Run("-f lavfi -i color=blue:s=640x360:r=30:d=1 -c:v libx264 -threads 2 blue.mp4",assets);
+            Media.Run("-i red.mp4 -frames:v 1 red.png",assets);
+            Media.Run("-i blue.mp4 -frames:v 1 blue.png",assets);
+            edit=new Project();
+            edit.Assets.Add(new Asset{File="red.mp4",Origin=video.Duration,Duration=1});
+            edit.Clips.Add(new Clip(video.Duration,video.Duration+1));
+            edit.Layers.Add(new Layer{Kind="image",File="red.png",Label="test",X=0,Y=0,Size=.5,
+                Start=video.Duration,End=video.Duration+1});
+            Func<string,int,System.Drawing.Color> pixel=(name,x)=>{
+                run();
+                Media.Run("-ss 0.3 -i cached.mp4 -frames:v 1 "+name,dir);
+                using(var frame=new System.Drawing.Bitmap(Path.Combine(dir,name))) return frame.GetPixel(x,60);
+            };
+            Assert(pixel("before.png",100).R>200,"cache visual baseline");
+            File.Copy(Path.Combine(assets,"blue.png"),Path.Combine(assets,"red.png"),true);
+            Assert(pixel("image.png",100).B>200,"same-name overlay replacement changes rendered pixels");
+            File.Copy(Path.Combine(assets,"blue.mp4"),Path.Combine(assets,"red.mp4"),true);
+            Assert(pixel("video.png",500).B>200,"same-name appended video replacement changes rendered pixels");
+        }
         int Test() {
             File.WriteAllText(TestFile("test.log"),"");
             string dir=Directory.CreateDirectory(TestFile("验证 "+Guid.NewGuid().ToString("N").Substring(0,8))).FullName;
             win.WindowStartupLocation=WindowStartupLocation.Manual;
             win.ShowInTaskbar=false;
             quickWin.ShowInTaskbar=false; quickWin.Left=-12000; quickWin.Top=-12000;
-            Pump(200); Snapshot(quickWin,"quick.png"); Layout(false); win.Left=-12000; Pump(120); Snapshot("setup.png");
+            Pump(200); Snapshot(quickWin,"quick.png"); TestInputs(); Layout(false); win.Left=-12000; Pump(120); Snapshot("setup.png");
             Assert(Get<System.Windows.Controls.ComboBox>("Sources").Items.Count>0,"WPF setup and monitor enumeration");
             using (var sample=new Forms.Form {ClientSize=new System.Drawing.Size(320,180),Text="DogSC · 采集自检",ShowInTaskbar=false,
                 BackColor=System.Drawing.Color.FromArgb(18,137,85),FormBorderStyle=Forms.FormBorderStyle.FixedSingle}) {
                 sample.Paint += (s,e) => e.Graphics.FillRectangle(System.Drawing.Brushes.White,60,45,130,60);
                 sample.Show(); sample.Refresh(); Pump(120);
-                var area = new CaptureArea { Window=sample.Handle };
+                var area = new CaptureArea { Window=sample.Handle,Name="窗口  ·  DogSC · 采集自检",Title=sample.Text };
+                Compact(); TestPicker(area); Layout(false); win.Left=-12000;
                 var r=area.Resolve();
                 using (var rec=new Recorder(dir,r,30,area.Window)) {
                     rec.Start(false,false,false,false,hwnd);
@@ -74,6 +162,20 @@ namespace DogSC {
                 Pump(250);Hold();Pump(1050);Stop();
                 for(int k=0;k<100 && busy;k++)Pump(80);
                 Assert(project.Clips.Count==2 && project.Assets.Count==1 && !Recording && File.Exists(Path.Combine(Folder,project.Assets[0].File)),"resume and append second recording");
+                Bar(true);
+                recorder=new Recorder(Directory.CreateDirectory(Path.Combine(dir,"关闭")).FullName,r.Resolve(),30,r.Window);
+                recorder.Start(false,false,false,false,hwnd); Pump(1100);
+                quickWin.Close(); quickWin.Close();
+                for(int k=0;k<100 && Recording;k++) Pump(80);
+                Assert(!busy && !Recording && win.IsVisible && !quickWin.IsVisible && Path.GetFileName(Folder)=="关闭"
+                    && Media.Probe(media.PathName).Duration>0,"repeated toolbar close finalizes once and shows recording");
+                Bar(true);
+                recorder=new Recorder(Directory.CreateDirectory(Path.Combine(dir,"暂停关闭")).FullName,r.Resolve(),30,r.Window);
+                recorder.Start(false,false,false,false,hwnd); Pump(900); Hold();
+                for(int k=0;k<100 && busy;k++) Pump(80);
+                Assert(firstEdit!=null && recorder==null,"paused take ready to close");
+                quickWin.Close(); Pump(180);
+                Assert(!busy && !Recording && win.IsVisible && Path.GetFileName(Folder)=="暂停关闭","paused toolbar close reopens saved take");
             }
             string source=Path.Combine(dir,"sample.mp4");
             Media.Run("-f lavfi -i testsrc2=size=640x360:rate=30:duration=5 -f lavfi -i sine=frequency=330:duration=5 -c:v libx264 -threads 2 -c:a aac sample.mp4",dir);
@@ -97,6 +199,8 @@ namespace DogSC {
                     "60 FPS toolbar stop, two synthetic audio inputs, mark, reopen editor");
             }
             Assert(video.Audio && Math.Abs(video.Duration-5)<.05,"import with synthetic audio");
+            TestSplitAudio(source,dir);
+            TestCache(video,dir,mixed);
             string events=Path.Combine(dir,"pointer.jsonl");
             File.WriteAllText(events,"{\"time\":0.4,\"kind\":\"leftClick\",\"location\":{\"x\":0.78,\"y\":0.5}}\n"+
                 "{\"time\":2.1,\"kind\":\"rightClick\",\"location\":{\"x\":0.1,\"y\":0.9}}\n");
@@ -137,6 +241,16 @@ namespace DogSC {
             settingsData.Language="zh"; ApplyLanguage(); Pump(100);
             ToggleShortcuts(); Pump(100); Snapshot("shortcuts.png"); CloseShortcuts(); Pump(40);
             Export(false); Pump(120); Snapshot("export.png"); CloseExportDialog(); Pump(60);
+            int savedCodec=exCodec; bool savedHardware=exHardware;
+            exHardware=true; SetCodec(0); ShowExportDialog();
+            bool hwOn=Checked("ExHardware");
+            SetCodec(2);
+            bool disabled=!Checked("ExHardware") && !Get<System.Windows.Controls.CheckBox>("ExHardware").IsEnabled;
+            SetCodec(1);
+            Assert(hwOn && disabled && Checked("ExHardware"),"hardware option follows default and survives audio format switch");
+            CloseExportDialog(); exHardware=false; ShowExportDialog();
+            Assert(!Checked("ExHardware"),"reopened export dialog reflects disabled hardware default");
+            CloseExportDialog(); exHardware=savedHardware; SetCodec(savedCodec);
             win.Width=1366; win.Height=728; Pump(160); win.UpdateLayout(); Snapshot("editor-1366.png"); win.Width=1380; win.Height=875; Pump(120);
             Assert(Save(),"save project");
             var reopened=Project.Load(File.ReadAllText(EditPath),video.Duration);
@@ -159,6 +273,10 @@ namespace DogSC {
                 "manual zoom shot scale, focus and per-shot linear easing");
             var manualReload=Project.Load(Project.Json().Serialize(manual),4);
             Assert(manualReload.Shots.Count==1 && Math.Abs(manualReload.Shots[0].Scale-2)<.001,"manual zoom shot persists through project save and reload");
+            manual.Shots.Add(new ZoomShot{Start=1.3,End=1.6,Scale=1.25,Enter=.1,Exit=.1});
+            var overlap=new AutoZoom(manual);
+            Assert(overlap.Frame(1.5,640,360).Width==512 && overlap.Frame(1.9,640,360).Width==320,
+                "overlapping manual shots return to earlier active shot");
             var spatial=new Project{Zoom=1.6,Follow=true};
             spatial.Clips.Add(new Clip(0,5));
             spatial.Clicks.Add(new Click{time=.5,kind="leftClick",location=new Location{x=.4,y=.4}});
@@ -213,7 +331,7 @@ namespace DogSC {
             reopened.Captions.Clear();
             video.Export(reopened,Path.Combine(dir,"silent.mp4"),true,false,CancellationToken.None,null);
             Assert(!Media.Probe(Path.Combine(dir,"silent.mp4")).Audio,"HEVC silent export");
-            Assert(Recorder.Devices()!=null,"DirectShow device enumeration without opening devices");
+            Assert(InputDevice.Cameras()!=null,"DirectShow device enumeration without opening devices");
             var old=Project.Load("{\"Version\":1,\"Clips\":[{\"Start\":0,\"End\":5}]}",5);
             Assert(old.Version==2 && old.Clips[0].Speed==1,"version 1 project migration");
             var montage=old;
@@ -270,6 +388,9 @@ namespace DogSC {
             var blurProject=new Project{Fps=30};
             blurProject.Clips.Add(new Clip(0,blurMedia.Duration));
             blurProject.Layers.Add(new Layer{Kind="blur",Label="局部模糊",Start=0,End=blurMedia.Duration,X=.1875,Y=.1667,Size=.625,Aspect=1,Blur=24});
+            Load(blurMedia,blurProject); Seek(.45); Pump(250); Snapshot("blur-preview.png");
+            var patch=(System.Windows.Controls.Border)((System.Windows.Controls.Border)elements[blurProject.Layers[0]]).Child;
+            Assert(patch.Background is VisualBrush && patch.Effect is System.Windows.Media.Effects.BlurEffect,"local blur preview samples actual video");
             blurMedia.Export(blurProject,Path.Combine(blurDir,"blur.mp4"),false,false,CancellationToken.None,null);
             Media.Run("-ss 0.5 -i blur.mp4 -frames:v 1 blur.png",blurDir);
             using(var blurFrame=new System.Drawing.Bitmap(Path.Combine(blurDir,"blur.png"))) {
@@ -369,8 +490,13 @@ namespace DogSC {
             Media.Run("-ss 0.4 -i export.mp4 -vf crop=200:160:860:460 -frames:v 1 cursor.png",migrated);
             dragItem=project.Clips[0];dragFrom=0;dragEdge=1;dragX=0;dragDelta=-timeline.ActualWidth/6;
             FinishTrack(false); Assert(Math.Abs(project.Clips[0].End-1.5)<.001,"frame-snapped timeline edge trim");
+            TestEditorInteractions(dir,video);
             File.AppendAllText(TestFile("test.log"),dir+"\n");
-            win.Close();
+            int closed=0;
+            win.Closed+=(s,e)=>closed++;
+            quickWin.Closed+=(s,e)=>closed++;
+            Setup(); quickWin.Close(); Pump(100);
+            Assert(closed==2 && !Recording,"idle toolbar close shuts down both windows");
             return 0;
         }
     }

@@ -16,33 +16,31 @@ namespace DogSC {
         static readonly HashSet<string> loading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public static event Action Ready;
 
-        public static float[] Peek(string file) {
-            if (file == null) return null;
+        static int generation;
+        public static float[] GetOrLoad(string file) {
+            int current;
             lock (gate) {
                 float[] data;
-                return cache.TryGetValue(file, out data) ? data : null;
-            }
-        }
-        public static void Ensure(string file) {
-            if (string.IsNullOrEmpty(file) || !File.Exists(file)) return;
-            lock (gate) {
-                if (cache.ContainsKey(file) || loading.Contains(file)) return;
-                loading.Add(file);
+                if(cache.TryGetValue(file,out data)) return data;
+                if(!loading.Add(file)) return null;
+                current=generation;
             }
             Task.Run(() => {
                 float[] peaks;
                 try { peaks = Extract(file); } catch (Exception) { peaks = new float[0]; }
                 lock (gate) {
+                    if(current!=generation) return;
                     cache[file] = peaks;
                     loading.Remove(file);
                 }
                 var handler = Ready;
                 if (handler != null) handler();
             });
+            return null;
         }
         public static float[] PeaksDirect(string file) { return Extract(file); }
         public static void Reset() {
-            lock (gate) { cache.Clear(); loading.Clear(); }
+            lock (gate) { generation++; cache.Clear(); loading.Clear(); }
         }
         static float[] Extract(string file) {
             string dir = Path.GetDirectoryName(file);

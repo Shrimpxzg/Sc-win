@@ -90,7 +90,7 @@ namespace DogSC {
             try {
                 voiceStart=position;
                 voiceTime=new Stopwatch();
-                voice=new Sound(false,Folder,voiceTime,NewAsset(".wav"));
+                voice=new Sound(false,Folder,voiceTime,NewAsset(".wav"),settingsData.MicId);
                 voiceTime.Start(); Ui.SetIcon(Get<Button>("Voice"),"stop",17,"#D9463B"); Get<Button>("Voice").ToolTip="停止旁白";
                 Status("正在录制麦克风，按空格停止并添加旁白。"); TogglePlay();
             } catch(Exception e) {Error(e);}

@@ -17,7 +17,7 @@ LICENSE                   原项目与衍生代码的 MIT 许可证
 
 ## 快速开始
 
-阅读 [Windows/README.md](Windows/README.md) 了解功能、使用方式、已知限制和测试情况。
+阅读 [Windows/README.md](Windows/README.md) 了解功能、使用方式、已知限制和测试情况。[社区版交互核对](Windows/交互核对.md) 按录制、工程库、剪辑与导出列出实现和验证范围。
 
 在 `Windows` 目录执行：
 
@@ -26,7 +26,7 @@ LICENSE                   原项目与衍生代码的 MIT 许可证
 .\build.ps1 -Test
 ```
 
-需要 Windows 自带的 .NET Framework 4.8 编译器，以及 PATH 中带 libx264 / gdigrab 的 FFmpeg 与 FFprobe。当前最后一次完整回归 53 项全部通过（2026-12-29）。编译产物、FFmpeg 二进制和测试缓存不会提交到仓库。
+需要 Windows 自带的 .NET Framework 4.8 编译器，以及 PATH 中带 libx264 / gdigrab 的 FFmpeg 与 FFprobe。当前最后一次完整回归 109 项全部通过（2026-12-29）。编译产物、FFmpeg 二进制和测试缓存不会提交到仓库。
 
 ## 许可证与致谢
 

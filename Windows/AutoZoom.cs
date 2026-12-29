@@ -14,47 +14,64 @@ namespace DogSC {
         public class Span {
             public double Start, End, Exit, X, Y, Scale, Enter;
             public int Easing;
-            public bool Manual;
+            public ZoomShot Shot;
+            public bool Manual { get { return Shot!=null; } }
+            public List<Click> Triggers;
             public double EffectEnd { get { return End + Exit; } }
         }
         List<Span> spans = new List<Span>();
-        readonly double scale;
+        double[] latestEnds;
         const double TransitionDefault = 0.7, Hold = 0.9, Gap = 1.4, SafeInset = 0.12, Anticipation = 0.18;
         const double Adjacency = 1.0 / 120.0;
-        double enterDuration = TransitionDefault, exitDuration = TransitionDefault;
-        int easing = 4;
 
         public IList<Span> Spans { get { return spans; } }
-        public double EnterDuration { get { return enterDuration; } }
-        public double ExitDuration { get { return exitDuration; } }
-        public int Easing { get { return easing; } }
 
+        static int Bound<T>(IList<T> items, double time, Func<T,double> at, bool upper=true) {
+            int lo=0, hi=items.Count;
+            while(lo<hi) {
+                int mid=lo+(hi-lo)/2;
+                double value=at(items[mid]);
+                if(value<time || (upper && value==time)) lo=mid+1; else hi=mid;
+            }
+            return lo;
+        }
+
+        static double[] SortedActivity(IEnumerable<double> input) {
+            if(input==null) return null;
+            var times=input as double[] ?? input.ToArray();
+            for(int i=0;i<times.Length;i++)
+                if(!(times[i]>=0) || (i>0 && times[i]<times[i-1]))
+                    return times.Where(t=>t>=0).OrderBy(t=>t).ToArray();
+            return times;
+        }
         public AutoZoom(Project p, IEnumerable<double> pointerActivity = null) {
-            scale = Math.Max(1, Math.Min(6, p.Zoom));
-            enterDuration = p.ZoomEnter > .05 ? Math.Min(3, p.ZoomEnter) : TransitionDefault;
-            exitDuration = p.ZoomExit > .05 ? Math.Min(3, p.ZoomExit) : TransitionDefault;
-            easing = p.Easing < 0 || p.Easing > 4 ? 4 : p.Easing;
-            if (!p.Follow || scale <= 1.0001) return;
-            var activity = pointerActivity == null ? null : pointerActivity.Where(t => t >= 0 && !double.IsNaN(t)).OrderBy(t => t).ToArray();
+            double scale = Math.Max(1, Math.Min(6, p.Zoom));
+            double enterDuration = p.ZoomEnter > .05 ? Math.Min(3, p.ZoomEnter) : TransitionDefault;
+            double exitDuration = p.ZoomExit > .05 ? Math.Min(3, p.ZoomExit) : TransitionDefault;
+            int easing = p.Easing < 0 || p.Easing > 4 ? 4 : p.Easing;
+            bool automatic=p.Follow && scale>1.0001;
+            if(!automatic && p.Shots.Count==0) return;
+            // PointerTrack supplies sorted move times. Sort imported clicks once across all cuts.
+            var ordered=p.Clicks.Where(c=>automatic && !c.SkipZoom && c.Valid()).OrderBy(c=>c.time).ToArray();
+            var activity=SortedActivity(pointerActivity);
             double offset = 0;
             foreach (var clip in p.Clips) {
                 double clipStart = offset, clipEnd = offset + clip.Length;
                 offset = clipEnd;
-                var clicks = p.Clicks.Where(c => c.time >= clip.Start - .000001 && c.time < clip.End - .000001)
-                    .Where(c => c.Valid()).Select(c => {
-                        double localX=(c.location.x-p.CropX)/p.CropW, localY=(c.location.y-p.CropY)/p.CropH;
-                        return new { Click = c, LocalX = Math.Min(1,Math.Max(0,localX)), LocalY = Math.Min(1,Math.Max(0,localY)),
-                            Inside = localX >= -.001 && localX <= 1.001 && localY >= -.001 && localY <= 1.001 };
-                    }).Where(x => x.Inside).OrderBy(x => x.Click.time).Select(x => new ZoomClick {
-                        Time = clipStart + clip.At(x.Click.time), X = x.LocalX, Y = x.LocalY, SourceTime = x.Click.time
-                    }).ToList();
+                var clicks = new List<ZoomClick>();
+                int first=Bound(ordered,clip.Start-.000001,c=>c.time,false);
+                for(int j=first;j<ordered.Length && ordered[j].time<clip.End-.000001;j++) {
+                    var c=ordered[j];
+                    double x=(c.location.x-p.CropX)/p.CropW, y=(c.location.y-p.CropY)/p.CropH;
+                    if(x<-.001 || x>1.001 || y<-.001 || y>1.001) continue;
+                    clicks.Add(new ZoomClick {Trigger=c,Time=clipStart+clip.At(c.time), SourceTime=c.time,
+                        X=Math.Min(1,Math.Max(0,x)), Y=Math.Min(1,Math.Max(0,y))});
+                }
                 // The last click of a recording is normally the stop button. Remove it only when
                 // it really sits at the tail of the retained clip, so imported click tracks keep
                 // their real final interaction.
                 if (clicks.Count > 0 && clicks[clicks.Count - 1].SourceTime >= clip.End - .65) clicks.RemoveAt(clicks.Count - 1);
                 if (clicks.Count == 0) continue;
-                var clipActivity = activity == null ? null : activity.Where(t => t >= clip.Start && t <= clip.End)
-                    .Select(t => clipStart + clip.At(Math.Min(clip.End, Math.Max(clip.Start, t)))).ToArray();
 
                 var temporal = new List<List<ZoomClick>>();
                 foreach (var click in clicks) {
@@ -84,7 +101,7 @@ namespace DogSC {
                         double focusY = Math.Min(1 - SafeInset, Math.Max(SafeInset, (minY + maxY) / 2));
                         var span = new Span {
                             Start = Math.Max(clipStart, start), End = end, Exit = last ? exitDuration : 0, X = focusX, Y = focusY,
-                            Scale = scale, Enter = enterDuration, Easing = easing
+                            Scale = scale, Enter = enterDuration, Easing = easing, Triggers=fg.Select(c=>c.Trigger).ToList()
                         };
                         if (span.End > clipEnd) span.End = clipEnd;
                         if (span.End - span.Start <= .01) continue;
@@ -94,15 +111,20 @@ namespace DogSC {
                 }
                 // Keep the final automatic hold alive while the pointer is still busy, then
                 // leave a short settle before the authored return transition.
-                if (clipActivity != null && clipActivity.Length > 0) {
+                if (activity != null && activity.Length > 0) {
                     for (int i = 0; i < clipSpans.Count; i++) {
                         var span = clipSpans[i];
                         if (span.Exit <= .001) continue;
-                        var lastClick = clicks.LastOrDefault(c => c.Time <= span.End + .0001);
-                        if (lastClick == null || lastClick.Time < span.Start - .0001) continue;
+                        int lastIndex=Bound(clicks,span.End+.0001,c=>c.Time)-1;
+                        if(lastIndex<0) continue;
+                        var lastClick=clicks[lastIndex];
+                        if (lastClick.Time < span.Start - .0001) continue;
                         double nextStart = i + 1 < clipSpans.Count ? clipSpans[i + 1].Start : clipEnd;
                         double previous = lastClick.Time, activityEnd = lastClick.Time;
-                        foreach (double t in clipActivity) {
+                        int move=Bound(activity,lastClick.SourceTime,t=>t);
+                        for(;move<activity.Length && activity[move]<=clip.End;move++) {
+                            if(activity[move]<clip.Start) continue;
+                            double t=clipStart+clip.At(activity[move]);
                             if (t <= lastClick.Time) continue;
                             if (t >= nextStart - .0001) break;
                             if (t - previous > Gap) break;
@@ -136,7 +158,7 @@ namespace DogSC {
                         Start = start, End = end, Exit = Math.Max(0, Math.Min(shot.Exit, Math.Max(0, duration - end))),
                         X = Math.Min(1, Math.Max(0, shot.X)), Y = Math.Min(1, Math.Max(0, shot.Y)),
                         Scale = Math.Max(1, Math.Min(3, shot.Scale)), Enter = Math.Max(.05, Math.Min(2, shot.Enter)),
-                        Easing = shot.Easing < 0 || shot.Easing > 4 ? 4 : shot.Easing, Manual = true
+                        Easing = shot.Easing < 0 || shot.Easing > 4 ? 4 : shot.Easing, Shot = shot
                     });
                 }
                 if (manual.Count > 0) {
@@ -145,23 +167,27 @@ namespace DogSC {
                     spans = spans.OrderBy(s => s.Start).ToList();
                 }
             }
+            // A short manual shot can end before a longer shot underneath it.
+            latestEnds=new double[spans.Count];
+            double endSoFar=0;
+            for(int i=0;i<spans.Count;i++) latestEnds[i]=endSoFar=Math.Max(endSoFar,spans[i].EffectEnd);
         }
 
-        class ZoomClick { public double Time, X, Y, SourceTime; }
+        class ZoomClick { public Click Trigger; public double Time, X, Y, SourceTime; }
 
         static List<List<ZoomClick>> SpatialGroups(List<ZoomClick> clicks, double maxSpanX, double maxSpanY) {
             var groups = new List<List<ZoomClick>>();
+            double minX=0,maxX=0,minY=0,maxY=0;
             foreach (var click in clicks) {
                 if (groups.Count > 0) {
-                    var last = groups[groups.Count - 1];
-                    double minX = last.Min(c => c.X), maxX = last.Max(c => c.X);
-                    double minY = last.Min(c => c.Y), maxY = last.Max(c => c.Y);
-                    if (Math.Max(maxX, click.X) - Math.Min(minX, click.X) <= maxSpanX &&
-                        Math.Max(maxY, click.Y) - Math.Min(minY, click.Y) <= maxSpanY) {
-                        last.Add(click);
+                    minX=Math.Min(minX,click.X); maxX=Math.Max(maxX,click.X);
+                    minY=Math.Min(minY,click.Y); maxY=Math.Max(maxY,click.Y);
+                    if (maxX-minX<=maxSpanX && maxY-minY<=maxSpanY) {
+                        groups[groups.Count-1].Add(click);
                         continue;
                     }
                 }
+                minX=maxX=click.X; minY=maxY=click.Y;
                 groups.Add(new List<ZoomClick> { click });
             }
             return groups;
@@ -176,6 +202,7 @@ namespace DogSC {
                         Math.Abs(prev.X - span.X) < .0005 && Math.Abs(prev.Y - span.Y) < .0005) {
                         prev.End = Math.Max(prev.End, span.End);
                         prev.Exit = span.Exit;
+                        prev.Triggers.AddRange(span.Triggers);
                         continue;
                     }
                 }
@@ -238,14 +265,13 @@ namespace DogSC {
 
         double Sample(double time, out double focusX, out double focusY) {
             focusX = .5; focusY = .5;
-            Span active = null;
-            int activeIndex = -1;
-            for (int i = 0; i < spans.Count; i++) {
-                var span = spans[i];
-                if (span.Start > time + .000001) break;
-                if (time <= span.EffectEnd + .000001) { active = span; activeIndex = i; }
+            int activeIndex=Bound(spans,time+.000001,s=>s.Start)-1;
+            while(activeIndex>=0 && time>spans[activeIndex].EffectEnd+.000001) {
+                if(time>latestEnds[activeIndex]+.000001) return 1;
+                activeIndex--;
             }
-            if (active == null) return 1;
+            if(activeIndex<0) return 1;
+            var active=spans[activeIndex];
             double fromScale = 1, fromX = .5, fromY = .5;
             double targetScale=active.Scale, enter=Math.Max(.0001,active.Enter);
             int ease=active.Easing;

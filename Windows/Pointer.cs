@@ -164,18 +164,19 @@ namespace DogSC {
             all.Add(new PointerSample {time=shift,kind="hide"});all.AddRange(second);Save(folder,all);
         }
         public class Pose {public double X,Y,Size,Ring,Opacity; public string Shape="arrow";}
-        public Pose At(Project p,Composition scene,Media m,Rectangle crop,double t) {
+        public Pose At(Project p,Composition scene,Media m,Rectangle crop,Clip clip,double source) {
             if(!Available || !p.Pointer) return null;
-            var clip=p.Clips[p.Index(t)];
-            double time=p.Source(t)-p.PointerDelay;
+            var asset=p.Find(clip.Start);
+            if(asset!=null && !asset.HasPointer) return null;
+            double time=source-p.PointerDelay;
             int lo=0,hi=data.Count;
             while(lo<hi) {
                 int mid=(lo+hi)/2;
                 if(data[mid].time<=time)lo=mid+1;else hi=mid;
             }
-            if(lo==0 || time<clip.Start || time>clip.End || (p.Find(clip.Start)!=null && !p.Find(clip.Start).HasPointer)) return null;
+            if(lo==0 || time<clip.Start || time>clip.End) return null;
             var last=data[lo-1];
-            if(last.kind=="hide" || (p.HideIdle && time-last.time>1.2))return null;
+            if(last.kind=="hide" || (p.HideIdle && time-last.time>p.IdleDelay))return null;
             double x=last.x,y=last.y,age=-1;
             for(int i=lo-1;i>=0 && data[i].time>=clip.Start && time-data[i].time<.38;i--) {
                 if(data[i].kind=="hide")break;
@@ -197,11 +198,12 @@ namespace DogSC {
             double size=Math.Max(10,Math.Min(scene.W,scene.H)*.033*p.PointerSize);
             string shape="arrow";
             for(int i=lo-1;i>=0 && i>=Math.Max(0,lo-8);i--) { if(!string.IsNullOrEmpty(data[i].shape)) { shape=PointerShapes.Normalize(data[i].shape); break; } }
-            var pose=new Pose {X=r.Left+(p.Flip?1-x:x)*r.Width,Y=r.Top+y*r.Height,Size=size,Shape=shape};
+            var pose=new Pose {X=r.Left+(p.Flip?1-x:x)*r.Width,Y=r.Top+y*r.Height,Size=size,Shape=p.PointerStyle??shape};
             if(age>=0 && p.Feedback>0) {
                 double u=Math.Min(1,age/new[]{1,.36,.32,.38,.22}[p.Feedback]);
                 pose.Ring=size*(p.Feedback==2?.65:p.Feedback==3?.65+.28*Math.Sin(2*Math.PI*u):p.Feedback==4?1.2-u:.25+u);
-                pose.Opacity=.9*(1-u);
+                pose.Ring*=p.ClickScale;
+                pose.Opacity=p.ClickOpacity*(1-u);
             }
             return pose;
         }
@@ -216,9 +218,15 @@ namespace DogSC {
                 w.WriteLine("Style: Cursor,Arial,18,&H00000000,&H00000000,&H00FFFFFF,&H80000000,0,0,0,0,100,100,0,0,1,1,0,7,0,0,0,1");
                 w.WriteLine("[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text");
                 string previous=null; double begin=0;
-                for(int i=0;i<=Math.Ceiling(p.Duration*p.Fps);i++) {
+                double duration=p.Duration, offset=0;
+                int index=0, frames=(int)Math.Ceiling(duration*p.Fps);
+                int width=p.CropW_Pixels(m.Width),height=p.CropH_Pixels(m.Height);
+                for(int i=0;i<=frames;i++) {
                     double t=i/(double)p.Fps;
-                    var pos=t>=p.Duration?null:At(p,scene,m,camera.Frame(t,p.CropW_Pixels(m.Width),p.CropH_Pixels(m.Height)),t);
+                    while(index+1<p.Clips.Count && t-offset>=p.Clips[index].Length-.000001)
+                        offset+=p.Clips[index++].Length;
+                    var clip=p.Clips[index];
+                    var pos=t>=duration?null:At(p,scene,m,camera.Frame(t,width,height),clip,clip.Source(t-offset));
                     string arrow=null;
                     if(pos!=null) {
                         drawn=true;

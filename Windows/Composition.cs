@@ -218,10 +218,13 @@ namespace DogSC {
         public readonly Composition Canvas;
         public bool Audio;
         readonly AutoZoom plan;
+        readonly PointerTrack pointers;
         public RenderGraph(Media m,Project edit,string dir,bool hd) {
             p=edit; main=m; work=dir; folder=Path.GetDirectoryName(m.PathName);
             Canvas=new Composition(p,m,hd);
-            plan=new AutoZoom(p,new PointerTrack(folder).MoveTimes());
+            bool follow=p.Follow && p.Zoom>1.0001 && p.Clicks.Count>0;
+            if(p.Pointer || follow) pointers=new PointerTrack(folder);
+            plan=new AutoZoom(p,follow?pointers.MoveTimes():null);
             bool fx=!p.Mute && ((p.ClickSound>0 && p.Clicks.Any(c=>p.Output(c.time)>=0)) || (p.ZoomSound>0 && plan.Spans.Count>0));
             Audio=p.HasAudio(m.Audio) || fx;
         }
@@ -249,22 +252,22 @@ namespace DogSC {
             int fps=p.Fps;
             var video=new List<string>();
             var audio=new List<string>();
-            bool raw=Audio && p.Volume>0 && (main.Audio || p.Assets.Any(a=>a.Audio));
+            bool raw=Audio && p.Clips.Any(c=>p.PrimaryAudio(p.Find(c.Start),main.Audio));
             int n=Input(main.PathName);
             bool ordered=p.Clips.All(c=>c.Speed==1 && p.Find(c.Start)==null);
             for(int i=1;i<p.Clips.Count;i++) if(p.Clips[i-1].End>p.Clips[i].Start) ordered=false;
             if (ordered) {
                 string select=string.Join("+",p.Clips.Select(c=>"gte(n,"+Math.Round(c.Start*fps)+")*lt(n,"+Math.Round(c.End*fps)+")"));
                 if (!audioOnly) video.Add(Add("[0:v]fps="+fps+",select='"+select+"',setpts=N/("+fps+"*TB)"));
-                if (raw && main.Audio) audio.Add(Add("[0:a]aresample=48000,apad=whole_dur="+N(main.Duration)+",asetnsamples=n="+(48000/fps)+":p=1,aselect='"+select+"',asetpts=N/SR/TB"));
+                if (raw) audio.Add(Add("[0:a]aresample=48000,apad=whole_dur="+N(main.Duration)+",asetnsamples=n="+(48000/fps)+":p=1,aselect='"+select+"',asetpts=N/SR/TB"));
             } else {
                 foreach(var c in p.Clips) {
                     var asset=p.Find(c.Start);
                     n=asset==null?0:Input(Path.Combine(folder,asset.File));
-                    string bounds="start="+N(p.Local(c.Start))+":duration="+N(c.End-c.Start);
+                    string bounds="start="+N(c.Start-(asset==null?0:asset.Origin))+":duration="+N(c.End-c.Start);
                     if (!audioOnly) video.Add(Add("["+n+":v]trim="+bounds+",setpts=(PTS-STARTPTS)/"+N(c.Speed)+",setsar=1,fps="+fps+",tpad=stop_mode=clone:stop_duration=0.1,trim=duration="+N(c.Length)));
                     if (raw) {
-                        string src=(asset==null?main.Audio:asset.Audio) ?
+                        string src=p.PrimaryAudio(asset,main.Audio) ?
                             "["+n+":a]atrim="+bounds+",asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo"+Tempo(c.Speed)+",apad" :
                             "anullsrc=r=48000:cl=stereo";
                         audio.Add(Add(src+",atrim=duration="+N(c.Length)));
@@ -279,9 +282,7 @@ namespace DogSC {
             int cropX=p.CropX_Pixels(main.Width,cropW),cropY=p.CropY_Pixels(main.Height,cropH);
             if(cropW!=main.Width || cropH!=main.Height || cropX!=0 || cropY!=0)
                 filters+=",crop="+cropW+":"+cropH+":"+cropX+":"+cropY;
-            var pointers=new PointerTrack(folder);
-            var camera=plan;
-            if (camera.WriteCommands(Path.Combine(work,"zoom.txt"),p,cropW,cropH))
+            if (plan.WriteCommands(Path.Combine(work,"zoom.txt"),p,cropW,cropH))
                 filters+=",sendcmd=f=zoom.txt,crop="+cropW+":"+cropH+":0:0";
             var f=Canvas.Frame;
             v=Add(v+"null"+filters+",scale="+f.Width+":"+f.Height+":flags=bicubic,setsar=1"+(p.Flip?",hflip":"")+SoftFocusFilter(p,f)+VignetteFilter(p));
@@ -290,7 +291,7 @@ namespace DogSC {
                 Canvas.Backdrop(p,path,folder);
                 v=Add(v+"pad="+Canvas.W+":"+Canvas.H+":"+f.X+":"+f.Y+"[base];[base]["+Input(path)+":v]overlay=0:0");
             }
-            if(p.Pointer && pointers.Write(Path.Combine(work,"cursor.ass"),p,Canvas,main,camera))
+            if(p.Pointer && pointers.Write(Path.Combine(work,"cursor.ass"),p,Canvas,main,plan))
                 v=Add(v+"ass=cursor.ass");
             return v;
         }
@@ -311,9 +312,9 @@ namespace DogSC {
             if (l.Kind=="mask") return Add(video+"drawbox=x="+r.X+":y="+r.Y+":w="+r.Width+":h="+r.Height+":color=black:t=fill"+on);
             if (l.Kind=="blur") {
                 int id=serial;
-                int sigma=Math.Max(2,(int)Math.Round(l.Blur));
+                int sigma=Math.Min(Math.Min(r.Width,r.Height)/2,Math.Max(2,(int)Math.Round(l.Blur)));
                 string piece="[bl"+id+"][br"+id+"]";
-                return Add(video+"split"+piece+";[br"+id+"]crop="+r.Width+":"+r.Height+":"+r.X+":"+r.Y+",boxblur="+sigma+":2[bb"+id+"];[bl"+id+"][bb"+id+"]overlay="+r.X+":"+r.Y+on);
+                return Add(video+"split"+piece+";[br"+id+"]crop="+r.Width+":"+r.Height+":"+r.X+":"+r.Y+",boxblur="+sigma+":2:"+Math.Max(0,sigma/2)+":2[bb"+id+"];[bl"+id+"][bb"+id+"]overlay="+r.X+":"+r.Y+on);
             }
             if (l.Kind=="spot") {
                 string pieces="[s"+serial+"][d"+serial+"]";
@@ -366,7 +367,7 @@ namespace DogSC {
         }
         void AddEffects() {
             if(p.ClickSound>0) {
-                var times=p.Clicks.Where(c=>p.Output(c.time)>=0).Select(c=>p.Output(c.time)).OrderBy(t=>t).Take(200).ToList();
+                var times=p.Clicks.Select(c=>p.Output(c.time)).Where(t=>t>=0).OrderBy(t=>t).Take(200).ToList();
                 if(times.Count>0) {
                     string wav=Path.Combine(work,"fx-click.wav");
                     SoundFx.WriteClick(wav,p.ClickSound);
@@ -375,7 +376,8 @@ namespace DogSC {
                 }
             }
             if(p.ZoomSound>0) {
-                var times=plan.Spans.Where(s=>s.Start>=0 && s.Start<p.Duration).Select(s=>s.Start).Distinct().OrderBy(t=>t).Take(80).ToList();
+                double duration=p.Duration;
+                var times=plan.Spans.Where(s=>s.Start>=0 && s.Start<duration).Select(s=>s.Start).Distinct().Take(80).ToList();
                 if(times.Count>0) {
                     string wav=Path.Combine(work,"fx-zoom.wav");
                     SoundFx.WriteZoom(wav,p.ZoomSound);

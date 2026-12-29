@@ -15,11 +15,14 @@ namespace DogSC {
         public bool ExportHardware;
         public bool McpEnabled;
         public bool CameraBeauty;
+        public string CameraId, CameraName, MicId, MicName;
+        public bool MicOn, SystemOn;
         public string Language = "zh";
         public string WhisperExe = "", WhisperModel = "";
         public bool ExportCache = true;
         public Dictionary<string, string> Shortcuts = new Dictionary<string, string>();
-        public static string Folder { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DogSC-Windows"); } }
+        internal static string TestFolder;
+        public static string Folder { get { return TestFolder ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DogSC-Windows"); } }
         public static string PathName { get { return Path.Combine(Folder, "settings.json"); } }
         public static AppSettings Load() {
             AppSettings s = null;
@@ -61,6 +64,8 @@ namespace DogSC {
         };
         void LoadSettings() {
             settingsData = AppSettings.Load();
+            Get<CheckBox>("Mic").IsChecked=settingsData.MicOn;
+            Get<CheckBox>("Loopback").IsChecked=settingsData.SystemOn;
             Loc.Language = settingsData.Language == "en" ? "en" : "zh";
             if (!string.IsNullOrEmpty(settingsData.SaveRoot)) root = settingsData.SaveRoot;
             Get<ComboBox>("Rate").SelectedIndex = settingsData.RecordFps;
@@ -74,12 +79,6 @@ namespace DogSC {
             settingsData.RecordFps = Math.Max(0, Get<ComboBox>("Rate").SelectedIndex);
             settingsData.CountdownIndex = Math.Max(0, Get<ComboBox>("Countdown").SelectedIndex);
             settingsData.SaveRoot = root;
-            settingsData.Save();
-        }
-        void RememberExportDefaults() {
-            if (settingsData == null) return;
-            settingsData.ExportCodec = exCodec; settingsData.ExportSize = exSize; settingsData.ExportRate = exRate;
-            settingsData.ExportHardware = exHardware;
             settingsData.Save();
         }
         void OpenSettings() {
@@ -183,7 +182,7 @@ namespace DogSC {
         }
         static string PrettyCombo(string combo) {
             if (string.IsNullOrEmpty(combo)) return "";
-            return combo.Replace("Ctrl+", "Ctrl + ").Replace("Alt+", "Alt + ").Replace("Shift+", "Shift + ").Replace("+", " + ").Replace("  +  ", " + ");
+            return combo.Replace("+", " + ");
         }
         static bool ParseCombo(string combo, out Key key, out ModifierKeys mods) {
             key = Key.None; mods = ModifierKeys.None;
@@ -234,6 +233,7 @@ namespace DogSC {
             foreach (string other in new List<string>(settingsData.Shortcuts.Keys.Concat(DefaultShortcuts.Keys).Distinct())) {
                 if (other == action) continue;
                 if (string.Equals(ShortcutCombo(other), combo, StringComparison.OrdinalIgnoreCase) && ShortcutLabels.ContainsKey(other)) {
+                    settingsData.Shortcuts[action] = combo;
                     settingsData.Shortcuts[other] = string.IsNullOrEmpty(oldCombo) ? DefaultShortcuts[action] : oldCombo;
                     SetShortcutTip("已与「" + ShortcutLabels[other] + "」交换快捷键：" + ShortcutLabels[action] + " = " + pretty + "。");
                     settingsData.Save();

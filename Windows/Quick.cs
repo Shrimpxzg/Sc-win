@@ -36,7 +36,6 @@ namespace DogSC {
             quickWin.Topmost = false;
             if(!quickWin.IsVisible) quickWin.Show();
             quickWin.Activate();
-            Visible("Resume", recent != null && File.Exists(recent.PathName));
             QuickState();
         }
         void QuickState() {
@@ -53,8 +52,16 @@ namespace DogSC {
             ToggleState("QuickMic", "QuickMicDot", mic);
             ToggleState("QuickCam", "QuickCamDot", cam);
             ToggleState("QuickSound", "QuickSoundDot", loop);
-            Get<Button>("QuickMic").ToolTip = Loc.T("麦克风 · " + (mic ? "已开启" : "已关闭"));
-            Get<Button>("QuickCam").ToolTip = Loc.T("摄像头 · " + (cam ? "已开启" : "已关闭"));
+            var micName=settingsData.MicName ?? Loc.T("系统默认麦克风");
+            var cameraName=settingsData.CameraName ?? Loc.T("选择摄像头");
+            Text("CameraLabel",cameraName+" ▾");
+            Get<Button>("CameraDevice").ToolTip=cameraName;
+            Text("MicLabel",micName+" ▾");
+            Get<Button>("MicDevice").ToolTip=micName;
+            Get<Button>("QuickMic").ToolTip=Loc.T("麦克风 · "+(mic?"已开启":"已关闭"))+"\n"+micName+Loc.T(" · 右键选择设备");
+            Get<Button>("QuickCam").ToolTip=Loc.T("摄像头 · "+(cam?"已开启":"已关闭"))+"\n"+cameraName+Loc.T(" · 右键选择设备");
+            Get<Button>("QuickWindow").ToolTip=kind=="window"?src.Name:Loc.T("选择要录制的窗口");
+            Get<TextBlock>("QuickLabel").ToolTip=src==null?null:src.Name;
             Get<Button>("QuickSound").ToolTip = Loc.T("系统声音 · " + (loop ? "已开启" : "已关闭"));
             Visible("Resume", recent != null && File.Exists(recent.PathName));
         }
@@ -70,34 +77,35 @@ namespace DogSC {
             if (area == null) return;
             var sources = Get<ComboBox>("Sources");
             if (Get<ComboBox>("CameraMode").SelectedIndex == 2) Get<ComboBox>("CameraMode").SelectedIndex = 0;
-            if (!sources.Items.Contains(area)) sources.Items.Add(area);
+            var existing=sources.Items.Cast<CaptureArea>().FirstOrDefault(a=>area.Window!=IntPtr.Zero ? a.Window==area.Window : a.Name==area.Name && a.Bounds==area.Bounds);
+            if(existing!=null) sources.Items.Remove(existing);
+            sources.Items.Add(area);
             sources.SelectedItem = area;
             QuickState();
         }
-        void SourceMenu(Button anchor, IEnumerable<CaptureArea> items, bool refresh) {
-            var menu = new ContextMenu { PlacementTarget = anchor, Placement = PlacementMode.Top, VerticalOffset = -10 };
-            menu.Style = (Style)win.FindResource("MenuBox");
-            var selected = Get<ComboBox>("Sources").SelectedItem as CaptureArea;
-            foreach (var area in items) {
-                var item = new MenuItem { Header = area.Name, IsChecked = area == selected };
-                item.Style = (Style)win.FindResource("MenuItemBox");
-                var target = area;
-                item.Click += (s, e) => SelectArea(target);
-                menu.Items.Add(item);
-            }
-            if (refresh) {
-                if (menu.Items.Count > 0) menu.Items.Add(new Separator { Margin = new Thickness(4, 5, 4, 5), Background = Ui.Brush("#14000000") });
-                var more = new MenuItem { Header = "刷新窗口列表" };
-                more.Style = (Style)win.FindResource("MenuItemBox");
-                more.Click += (s, e) => { Refresh(); QuickState(); };
-                menu.Items.Add(more);
-            }
-            menu.IsOpen = true;
+        async void PickRegion() {
+            if(busy || Recording) return;
+            bool compact=quickWin.IsVisible;
+            Window owner=compact?quickWin:win;
+            owner.Hide();
+            try {
+                await System.Threading.Tasks.Task.Delay(180);
+                SelectArea(CaptureArea.Select());
+            } finally { owner.Show(); owner.Activate(); }
+        }
+        void PickDisplay() {
+            var displays=CaptureArea.Displays().ToList();
+            if(displays.Count==1) { SelectArea(displays[0]); return; }
+            var menu=NewMenu(Get<Button>("QuickDisplay"));
+            var current=Get<ComboBox>("Sources").SelectedItem as CaptureArea;
+            foreach(var area in displays)
+                MenuRow(menu,area.Name,current!=null && current.Name==area.Name,()=>SelectArea(area));
+            menu.IsOpen=true;
         }
         void BindQuick() {
             Get<Border>("QuickCard").MouseLeftButtonDown += Drag;
             Clicked("Mini", Compact);
-            Clicked("QuickOpen", Open); Clicked("QuickStart", Start);
+            Clicked("QuickOpen", ShowLibrary); Clicked("QuickStart", Start);
             Clicked("Quit", () => win.Close());
             Clicked("QuickExpand", () => Layout(false));
             Clicked("QuickCam", () => {
@@ -105,25 +113,11 @@ namespace DogSC {
                 mode.SelectedIndex = mode.SelectedIndex == 0 ? 1 : 0;
                 QuickState();
             });
-            Clicked("QuickSound", () => { Get<CheckBox>("Loopback").IsChecked = !Checked("Loopback"); QuickState(); });
-            Clicked("QuickMic", () => { Get<CheckBox>("Mic").IsChecked = !Checked("Mic"); QuickState(); });
-            Clicked("QuickRegion", () => {
-                if (Get<ComboBox>("CameraMode").SelectedIndex == 2) Get<ComboBox>("CameraMode").SelectedIndex = 0;
-                Get<Button>("Region").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            });
-            Clicked("QuickDisplay", () => {
-                var sources = Get<ComboBox>("Sources");
-                var displays = sources.Items.Cast<CaptureArea>().Where(a => AreaKind(a) == "display").ToList();
-                if (displays.Count == 0) { Refresh(); return; }
-                var current = sources.SelectedItem as CaptureArea;
-                int index = displays.IndexOf(current);
-                SelectArea(displays[(index + 1) % displays.Count]);
-            });
-            Clicked("QuickWindow", () => {
-                var sources = Get<ComboBox>("Sources");
-                var windows = sources.Items.Cast<CaptureArea>().Where(a => AreaKind(a) == "window").ToList();
-                SourceMenu(Get<Button>("QuickWindow"), windows, true);
-            });
+            Clicked("QuickSound", () => { Get<CheckBox>("Loopback").IsChecked = !Checked("Loopback"); SaveInputs(); });
+            Clicked("QuickMic", () => { Get<CheckBox>("Mic").IsChecked = !Checked("Mic"); SaveInputs(); });
+            Clicked("QuickRegion",PickRegion);
+            Clicked("QuickDisplay",PickDisplay);
+            Clicked("QuickWindow",PickWindow);
             Get<ComboBox>("Sources").SelectionChanged += (s, e) => QuickState();
             Get<ComboBox>("CameraMode").SelectionChanged += (s, e) => QuickState();
             Clicked("Resume", () => {
@@ -133,7 +127,8 @@ namespace DogSC {
                 Load(recent, p); Seek(recentTime);
             });
             KeyEventHandler keys = (s, e) => {
-                if (busy || project != null || Keyboard.FocusedElement is TextBox) return;
+                if (busy || settingsOpen || project != null || Keyboard.FocusedElement is TextBox) return;
+                if(!Recording && Keyboard.Modifiers==ModifierKeys.Control && e.Key==Key.O) { e.Handled=true; Open(); return; }
                 if (e.Key == Key.Enter) { e.Handled = true; if (Recording) Stop(); else Start(); }
                 else if (e.Key == Key.Space && Recording) { e.Handled = true; Hold(); }
                 else if (e.Key == Key.Escape && !Recording && !Get<Border>("Quick").IsVisible) Compact();

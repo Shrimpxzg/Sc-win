@@ -133,51 +133,47 @@ namespace DogSC {
         public void Export(Project p, string destination, bool hevc, bool limitHD, CancellationToken cancel, Action<double> progress) {
             Export(p,destination,hevc,limitHD,false,cancel,progress);
         }
-        public void Export(Project p, string destination, bool hevc, bool limitHD, bool hardware, CancellationToken cancel, Action<double> progress) {
-            var candidates = hardware && !destination.EndsWith(".m4a",StringComparison.OrdinalIgnoreCase) ? HardwareCandidates(hevc) : new List<string>();
-            foreach (string encoder in candidates) {
-                cancel.ThrowIfCancellationRequested();
-                try {
-                    ExportWithEncoder(p,destination,hevc,limitHD,encoder,cancel,progress);
-                    return;
-                } catch (OperationCanceledException) { throw; }
-                catch (Exception) {
-                    cancel.ThrowIfCancellationRequested();
-                    // Hardware encoders can be listed but unavailable on this GPU/driver. Fall through to the next candidate or software x264/x265.
-                }
-            }
-            ExportWithEncoder(p,destination,hevc,limitHD,null,cancel,progress);
-        }
-        void ExportWithEncoder(Project p, string destination, bool hevc, bool limitHD, string hardwareEncoder, CancellationToken cancel, Action<double> progress) {
+        public string Export(Project p, string destination, bool hevc, bool limitHD, bool hardware, CancellationToken cancel, Action<double> progress) {
+            cancel.ThrowIfCancellationRequested();
             string dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"DogSC-"+Guid.NewGuid().ToString("N"))).FullName;
             bool audioOnly=destination.EndsWith(".m4a",StringComparison.OrdinalIgnoreCase);
             string part = destination+"."+Guid.NewGuid().ToString("N")+(audioOnly?".tmp.m4a":".tmp.mp4");
             try {
-                cancel.ThrowIfCancellationRequested();
                 var pipeline=new RenderGraph(this,p,dir,limitHD);
-                string args=pipeline.Build(audioOnly);
-                if (!audioOnly) {
-                    string hw=hardwareEncoder==null?null:HardwareArgs(hevc,hardwareEncoder);
-                    if (hw!=null) args+=hw;
-                    else {
-                        args+=hevc ? "-c:v libx265 -x265-params pools=4 -tag:v hvc1 -crf 22 " : "-c:v libx264 -threads 4 -crf 18 ";
-                        args+="-preset veryfast -pix_fmt yuv420p ";
+                string args=pipeline.Build(audioOnly), tail="-movflags +faststart "+Q(part);
+                var candidates=hardware && !audioOnly ? HardwareCandidates(hevc) : new List<string>();
+                candidates.Add(null); // Software fallback shares the same graph, cursor and subtitles.
+                string used=null;
+                foreach(string encoder in candidates) {
+                    string options=audioOnly ? "" : HardwareArgs(hevc,encoder) ??
+                        ((hevc ? "-c:v libx265 -x265-params pools=4 -tag:v hvc1 -crf 22 " : "-c:v libx264 -threads 4 -crf 18 ")+"-preset veryfast -pix_fmt yuv420p ");
+                    try {
+                        Run(args+options+tail,dir,cancel,progress);
+                        if(!audioOnly) {
+                            var result=Probe(part);
+                            if(Math.Abs(result.Duration-p.Duration)>.15 || result.Audio!=pipeline.Audio ||
+                                result.Width!=pipeline.Canvas.W || result.Height!=pipeline.Canvas.H)
+                                throw new IOException("导出检查未通过，请检查素材或剪辑区间。");
+                        }
+                        used=encoder;
+                        break;
+                    } catch(IOException) {
+                        if(encoder==null) throw;
+                        cancel.ThrowIfCancellationRequested();
+                        if(File.Exists(part)) File.Delete(part);
                     }
                 }
-                Run(args+"-movflags +faststart "+Q(part),dir,cancel,progress);
                 cancel.ThrowIfCancellationRequested();
-                if (!audioOnly) {
-                    var result = Probe(part);
-                    if (Math.Abs(result.Duration-p.Duration) > .15 || result.Audio != pipeline.Audio ||
-                        result.Width != pipeline.Canvas.W || result.Height != pipeline.Canvas.H)
-                        throw new IOException("导出检查未通过，请检查素材或剪辑区间。");
-                }
-                if (File.Exists(destination)) File.Replace(part,destination,null);
-                else File.Move(part,destination);
+                Publish(part,destination);
+                return used;
             } finally {
                 if (File.Exists(part)) File.Delete(part);
                 try { Directory.Delete(dir,true); } catch (Exception) { }
             }
+        }
+        internal static void Publish(string part,string destination) {
+            if(File.Exists(destination)) File.Replace(part,destination,null);
+            else File.Move(part,destination);
         }
     }
 }

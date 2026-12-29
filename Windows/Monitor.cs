@@ -21,8 +21,15 @@ namespace DogSC {
         PointerTrack pointers;
         static SolidColorBrush Ink(string hex) {return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));}
         string Folder { get { return Path.GetDirectoryName(media.PathName); } }
+        static MediaElement LayerPlayer(FrameworkElement element) {
+            var host=element as Border;
+            return host==null?null:host.Child as MediaElement;
+        }
         void ResetLayers() {
-            foreach(var el in elements.Values.OfType<MediaElement>()) el.Close();
+            foreach(var el in elements.Values) {
+                var track=LayerPlayer(el);
+                if(track!=null) track.Close();
+            }
             Get<Canvas>("Overlays").Children.Clear();
             elements.Clear(); running.Clear();
         }
@@ -32,17 +39,17 @@ namespace DogSC {
             img.Freeze(); return img;
         }
         void BuildLayers() {
+            // Timing and style edits only change Preview. Keep the existing decoders open.
+            if(elements.Keys.SequenceEqual(project.Layers.Where(l=>!l.Hidden))) return;
             ResetLayers();
             foreach(var layer in project.Layers.Where(x=>!x.Hidden)) {
                 var l=layer;
                 FrameworkElement el;
                 if (l.Kind=="mask" || l.Kind=="spot") el=new System.Windows.Shapes.Path { Fill=l.Kind=="mask"?Brushes.Black:Ink("#88000000") };
                 else if (l.Kind=="blur") {
-                    var frost=new LinearGradientBrush { StartPoint=new Point(0,0), EndPoint=new Point(1,1) };
-                    frost.GradientStops.Add(new GradientStop(Color.FromArgb(205,244,245,247),0));
-                    frost.GradientStops.Add(new GradientStop(Color.FromArgb(228,230,233,238),.5));
-                    frost.GradientStops.Add(new GradientStop(Color.FromArgb(205,248,249,250),1));
-                    el=new Border { Background=frost, CornerRadius=new CornerRadius(8), BorderBrush=Ink("#55FFFFFF"), BorderThickness=new Thickness(1) };
+                    var brush=new VisualBrush(Get<Grid>("Screen")){ViewboxUnits=BrushMappingMode.Absolute,Stretch=Stretch.Fill};
+                    el=new Border{Background=Brushes.Black,ClipToBounds=true,
+                        Child=new Border{Background=brush,Effect=new BlurEffect{KernelType=KernelType.Box}}};
                 }
                 else if(l.Kind=="title") {
                     var label=new TextBlock {Foreground=Brushes.White,FontWeight=FontWeights.Bold,Text=l.Label,TextAlignment=TextAlignment.Center,TextWrapping=TextWrapping.Wrap};
@@ -125,7 +132,9 @@ namespace DogSC {
             double sx=media.Width/fw,sy=media.Height/fh;
             double tx=left*screen.Width/fw,ty=top*screen.Height/fh;
             player.RenderTransform=new MatrixTransform(project.Flip?-sx:sx,0,0,sy,project.Flip?screen.Width+tx:-tx,-ty);
-            var pointer=pointers==null?null:pointers.At(project,comp,media,crop,position);
+            var clip=project.Clips[active];
+            double source=clip.Source(position-activeOffset);
+            var pointer=pointers==null?null:pointers.At(project,comp,media,crop,clip,source);
             Visible("Arrow",pointer!=null);Visible("Pulse",pointer!=null && pointer.Opacity>0);
             if(pointer!=null) {
                 var arrow=Get<System.Windows.Shapes.Path>("Arrow");
@@ -145,14 +154,12 @@ namespace DogSC {
             } else intro.Visibility=Visibility.Collapsed;
             double volume=Get<Slider>("Monitor").Value;
             player.Volume=Math.Min(1,project.Volume*volume);
-            player.IsMuted=project.Mute || voice!=null;
-            double source=project.Source(position);
+            player.IsMuted=project.Mute || voice!=null || !project.PrimaryAudio(project.Find(clip.Start),media.Audio);
             foreach(var pair in elements) {
                 var l=pair.Key; var el=pair.Value;
                 bool visible=l.Contains(source);
                 el.Visibility=visible?Visibility.Visible:Visibility.Hidden;
-                var track=el as MediaElement;
-                if(track==null && el is Border) track=((Border)el).Child as MediaElement;
+                var track=LayerPlayer(el);
                 if(track!=null) {
                     if(!visible) {
                         if(running.Remove(l)) track.Pause();
@@ -169,7 +176,13 @@ namespace DogSC {
                 if(!visible) continue;
                 if(l.Sound) {el.Width=el.Height=1; el.Opacity=0;continue;}
                 var box=comp.Box(l);
-                if(l.Kind=="title") {
+                if(l.Kind=="blur") {
+                    el.Width=box.Width*k; el.Height=box.Height*k;
+                    Canvas.SetLeft(el,box.X*k); Canvas.SetTop(el,box.Y*k);
+                    var patch=(Border)((Border)el).Child;
+                    ((VisualBrush)patch.Background).Viewbox=new Rect((box.X-comp.Frame.X)*k,(box.Y-comp.Frame.Y)*k,el.Width,el.Height);
+                    ((BlurEffect)patch.Effect).Radius=Math.Min(100,Math.Max(1,l.Blur*k*2));
+                } else if(l.Kind=="title") {
                     var frame=(Border)el;
                     var title=(TextBlock)frame.Child;
                     double fontSize=Math.Max(10,h*.073*l.TitleSize/100);
@@ -193,7 +206,7 @@ namespace DogSC {
                         double u=Math.Min(1,Math.Max(0,local/.22));
                         miniScale=.86+.14*(u*(2-u));
                     }
-                    frame.Opacity=Math.Max(0,Math.Min(1,fade));
+                    frame.Opacity=l.TitleAnim==0?1:Math.Max(0,Math.Min(1,fade));
                     frame.RenderTransformOrigin=new Point(.5,.5);
                     var group=new TransformGroup();
                     group.Children.Add(new ScaleTransform(miniScale,miniScale));
@@ -431,13 +444,21 @@ namespace DogSC {
         }
         readonly Dictionary<string,BitmapSource> strips=new Dictionary<string,BitmapSource>();
         int filmVersion;
+        void ResetPreviews() {
+            filmVersion++;
+            strips.Clear(); WaveformCache.Reset();
+            pointers=null; activityTimes=null; camera=null;
+            wallpaperPath=null; wallpaper=null;
+            timeline.Children.Clear(); clipFrames.Clear(); lanes.Clear();
+            head=null; headKnob=null;
+        }
         async void LoadFilmstrip() {
             int version=++filmVersion;
             string dir=Folder;
-            strips.Clear();
             var sources=new[]{new Asset {File="screen.mp4",Duration=media.Duration}}.Concat(project.Assets).ToArray();
             foreach(var a in sources) {
                 if(version!=filmVersion || project==null) return;
+                if(strips.ContainsKey(a.File)) continue;
                 string file=Path.Combine(dir,a.File);
                 string name=Path.Combine(Path.GetTempPath(),"dogsc-"+Guid.NewGuid().ToString("N")+".jpg");
                 try {
@@ -481,7 +502,6 @@ namespace DogSC {
             var geometry=new StreamGeometry();
             using(var ctx=geometry.Open()) {
                 double mid=height/2, maxHalf=height/2-1;
-                double step=Math.Max(1.6,width/Math.Max(1,width/1.8));
                 for(double px=0; px<=width; px+=1.8) {
                     double t=audioStart+px/width*audioSpan;
                     int idx=(int)(t*WaveformCache.PeaksPerSecond);
@@ -499,8 +519,7 @@ namespace DogSC {
         Border AddSoundPill(double x,double y,double width,double height,string text,string background,string foreground,Layer layer,double audioStart,double audioSpan) {
             if(width<=0.8) return null;
             string file=Path.Combine(Folder,layer.File);
-            WaveformCache.Ensure(file);
-            var peaks=WaveformCache.Peek(file);
+            var peaks=WaveformCache.GetOrLoad(file);
             var content=new Grid { ClipToBounds=true };
             var wave=new Canvas { ClipToBounds=true, IsHitTestVisible=false, Margin=new Thickness(4,3,4,3) };
             if(peaks!=null && peaks.Length>0)
@@ -532,9 +551,11 @@ namespace DogSC {
             }
             return ends.Count;
         }
+        readonly List<Border> clipFrames=new List<Border>();
+        static Brush ClipBorder(bool selected) { return Ui.Brush(selected?"#B9812F":"#26000000"); }
         void DrawTimeline() {
             if(project==null || timeline.ActualWidth<=0) return;
-            timeline.Children.Clear(); lanes.Clear();
+            timeline.Children.Clear(); lanes.Clear(); clipFrames.Clear();
             int overlays=PackLayers(false),voices=PackLayers(true);
             bool hasCaps=project.Captions.Count>0;
             const double ruler=30, mainTop=30, mainBottom=122, zoomH=56, capH=34, overlayH=36, audioH=42;
@@ -556,14 +577,14 @@ namespace DogSC {
             for(int j=0;j<overlays;j++) labels.Children.Add(TrackLabel(overlays>1?"叠加 "+(j+1):"叠加",overlayH,"copy"));
             for(int j=0;j<voices;j++) labels.Children.Add(TrackLabel(voices>1?"声音 "+(j+1):"声音",audioH,"speaker"));
 
-            double W=timeline.ActualWidth, unit=W/project.Duration;
+            double duration=project.Duration, W=timeline.ActualWidth, unit=W/duration;
             // 标尺
             int ticks=Math.Max(2,(int)(W/92));
             for(int i=0;i<ticks;i++) {
                 double tx=W*i/ticks;
                 var tick=new Line { X1=tx, X2=tx, Y1=0, Y2=ruler, Stroke=Ui.Brush("#1A000000"), StrokeThickness=1, IsHitTestVisible=false };
                 timeline.Children.Add(tick);
-                var text=new TextBlock { Text=ShortTime(project.Duration*i/ticks), FontSize=11, Foreground=Ui.Brush("#8A8B90"), IsHitTestVisible=false };
+                var text=new TextBlock { Text=ShortTime(duration*i/ticks), FontSize=11, Foreground=Ui.Brush("#8A8B90"), IsHitTestVisible=false };
                 Canvas.SetLeft(text,tx+5); Canvas.SetTop(text,5); timeline.Children.Add(text);
                 double mid=tx+W/ticks/2;
                 timeline.Children.Add(new Line { X1=mid, X2=mid, Y1=18, Y2=ruler, Stroke=Ui.Brush("#0D000000"), StrokeThickness=1, IsHitTestVisible=false });
@@ -584,7 +605,7 @@ namespace DogSC {
                 if(strips.TryGetValue(file,out strip)) {
                     double span=asset==null?media.Duration:asset.Duration;
                     for(double dx=0;dx<width;dx+=135) {
-                        double local=project.Local(c.Start)+dx/unit*c.Speed;
+                        double local=c.Start-(asset==null?0:asset.Origin)+dx/unit*c.Speed;
                         int idx=Math.Max(0,Math.Min(11,(int)(12*local/span)));
                         var tile=new Image { Source=new CroppedBitmap(strip,new Int32Rect(128*idx,0,128,72)), Width=136, Height=77, Stretch=Stretch.UniformToFill };
                         Canvas.SetLeft(tile,dx); inner.Children.Add(tile);
@@ -600,9 +621,10 @@ namespace DogSC {
                 content.Children.Add(inner); content.Children.Add(badge);
                 var frame=new Border {
                     Tag=c, Child=content, CornerRadius=new CornerRadius(10), ClipToBounds=true,
-                    BorderThickness=new Thickness(2), BorderBrush=selected?Ui.Brush("#B9812F"):Ui.Brush("#26000000"),
+                    BorderThickness=new Thickness(2), BorderBrush=ClipBorder(selected),
                     Width=Math.Max(2,width-2), Height=72, Cursor=Cursors.Hand
                 };
+                clipFrames.Add(frame);
                 Canvas.SetTop(frame,mainTop+10); Canvas.SetLeft(frame,x+1); timeline.Children.Add(frame);
 
                 foreach(var cap in project.Captions) {
@@ -636,7 +658,10 @@ namespace DogSC {
                 // 标记
                 foreach(double mark in project.Marks.Where(c.Contains)) {
                     double mx=x+c.At(mark)*unit;
-                    var flag=new System.Windows.Shapes.Path { Data=Geometry.Parse("M0,0 H9 L6.5,4.5 L9,9 H0 Z"), Fill=Ui.Brush("#D9463B"), IsHitTestVisible=false };
+                    var flag=new System.Windows.Shapes.Path { Data=Geometry.Parse("M0,0 H9 L6.5,4.5 L9,9 H0 Z"), Fill=Ui.Brush("#D9463B"), Cursor=Cursors.Hand, ToolTip="点击跳转，右击移除标记" };
+                    double target=mx/unit;
+                    flag.MouseLeftButtonDown+=(s,e)=>{ e.Handled=true; Pause(); Seek(target); };
+                    flag.MouseRightButtonDown+=(s,e)=>{ e.Handled=true; Pause(); Remember(); project.Marks.Remove(mark); Update(); };
                     Canvas.SetLeft(flag,mx+1); Canvas.SetTop(flag,4); timeline.Children.Add(flag);
                     timeline.Children.Add(new Line { X1=mx, X2=mx, Y1=4, Y2=15, Stroke=Ui.Brush("#D9463B"), StrokeThickness=1.6, IsHitTestVisible=false });
                 }
@@ -645,16 +670,16 @@ namespace DogSC {
             // 运镜轨：使用与实际预览 / 导出相同的自动运镜规划结果
             var plan=camera ?? new AutoZoom(project);
             foreach(var span in plan.Spans) {
-                double startT=Math.Max(0,Math.Min(project.Duration,span.Start));
-                double endT=Math.Max(startT,Math.Min(project.Duration,span.End));
-                double tailEnd=Math.Min(project.Duration,Math.Max(endT,span.EffectEnd));
+                double startT=Math.Max(0,Math.Min(duration,span.Start));
+                double endT=Math.Max(startT,Math.Min(duration,span.End));
+                double tailEnd=Math.Min(duration,Math.Max(endT,span.EffectEnd));
                 double bx=startT*unit, bw=Math.Max(1,(endT-startT)*unit);
                 bool tail=tailEnd>endT+0.02;
                 var body=new Border {
-                    Width=Math.Max(1,bw), Height=40, Background=Ui.Brush(span.Manual?"#E7D3A4":"#DCCBA7"), ToolTip=span.Manual?"手动运镜片段，右击可移除":"点击自动运镜，右击可移除",
+                    Tag=span, Cursor=Cursors.Hand, Width=Math.Max(1,bw), Height=40, Background=Ui.Brush(span.Manual?"#E7D3A4":"#DCCBA7"), ToolTip=span.Manual?"手动运镜片段，右击可移除":"点击自动运镜，右击可移除",
                     CornerRadius=new CornerRadius(10,tail?0:10,tail?0:10,10), ClipToBounds=true,
-                    BorderBrush=span.Manual?Ui.Brush("#B9812F"):Brushes.Transparent, BorderThickness=new Thickness(span.Manual?1.5:0),
-                    Child=new TextBlock { Text=project.Zoom.ToString("0.0")+"×", FontSize=12, FontWeight=FontWeights.SemiBold, Foreground=Ui.Brush("#4E3D1B"),
+                    BorderBrush=Ui.Brush((span.Manual?span.Shot==selectedShot:span==selectedAuto)?"#724704":"#B9812F"), BorderThickness=new Thickness(span.Manual || span==selectedAuto?1.5:0),
+                    Child=new TextBlock { Text=span.Scale.ToString("0.0")+"×", FontSize=12, FontWeight=FontWeights.SemiBold, Foreground=Ui.Brush("#4E3D1B"),
                         HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center }
                 };
                 Canvas.SetLeft(body,bx); Canvas.SetTop(body,zoomTop+8); timeline.Children.Add(body);
@@ -664,7 +689,7 @@ namespace DogSC {
                     for(double d=-44; d<tw+44; d+=8) {
                         hatch.Children.Add(new Line { X1=d, Y1=40, X2=d+44, Y2=0, Stroke=Ui.Brush("#55B9812F"), StrokeThickness=3.2 });
                     }
-                    var tailBox=new Border { Width=tw, Height=40, CornerRadius=new CornerRadius(0,10,10,0), ClipToBounds=true, Child=hatch, IsHitTestVisible=true, ToolTip="运镜退出过渡" };
+                    var tailBox=new Border { Tag=span, Width=tw, Height=40, CornerRadius=new CornerRadius(0,10,10,0), ClipToBounds=true, Child=hatch, IsHitTestVisible=true, ToolTip="运镜退出过渡" };
                     Canvas.SetLeft(tailBox,endT*unit); Canvas.SetTop(tailBox,zoomTop+8); timeline.Children.Add(tailBox);
                 }
             }
@@ -678,6 +703,7 @@ namespace DogSC {
         int dragFrom,dragEdge;
         double dragX,dragDelta;
         bool DragTrack(double x) {
+            if(dragMotion!=null) { DragMotion(x); return true; }
             if(dragItem==null) return false;
             dragDelta=x-dragX;
             if(Math.Abs(dragDelta)<3) return true;
@@ -687,6 +713,7 @@ namespace DogSC {
             return true;
         }
         void FinishTrack(bool cancel) {
+            if(dragMotion!=null) { FinishMotion(cancel); return; }
             var item=dragItem;dragItem=null;
             if(item==null) return;
             if(cancel || Math.Abs(dragDelta)<3 || dragFrom>=project.Clips.Count) {Display();return;}
@@ -722,7 +749,7 @@ namespace DogSC {
         bool HandleTrack(MouseButtonEventArgs e) {
             var el=e.OriginalSource as FrameworkElement;
             while(el!=null && el!=timeline && el.Tag==null) el=VisualTreeHelper.GetParent(el) as FrameworkElement;
-            if(el==null || el.Tag==null) return false;
+            if(el==null || el.Tag==null || el.Tag is AutoZoom.Span) return false;
             Pause();
             var item=el.Tag as Clip;
             double x=e.GetPosition(timeline).X;
@@ -737,8 +764,11 @@ namespace DogSC {
                 Status("拖动片段边缘修剪，拖动中部移动，Esc 取消。");
             }
             if(item!=null && project.Clips.Contains(item)) {
-                selection=null;
-                if(tab==0) Panels();
+                if(HasMotion || selection!=null || tab==2) {
+                    selectedShot=null; selectedAuto=null; selection=null;
+                    if(tab==2) Tab(0); else Panels();
+                    DrawTimeline();
+                }
                 if(e.ClickCount==2) ToggleMark();
                 return true;
             }
