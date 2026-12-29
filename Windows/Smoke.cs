@@ -1,0 +1,230 @@
+using System.Linq;
+using System.Threading.Tasks;
+using System;
+using System.IO;
+using System.Threading;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Forms = System.Windows.Forms;
+
+namespace DogSC {
+    partial class Studio {
+        static string TestFile(string name) {
+            return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\.build",name));
+        }
+        static void Assert(bool ok,string message) {
+            if (!ok) throw new Exception(message);
+            File.AppendAllText(TestFile("test.log"),"PASS  "+message+"\n");
+        }
+        static void Pump(int ms) {
+            var frame = new DispatcherFrame();
+            var delay = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(ms) };
+            delay.Tick += (s,e) => { delay.Stop(); frame.Continue=false; };
+            delay.Start();
+            Dispatcher.PushFrame(frame);
+        }
+        void Snapshot(string name) { Snapshot(win,name); }
+        void Snapshot(Window target,string name) {
+            target.UpdateLayout();
+            var surface=new RenderTargetBitmap((int)Math.Max(1,target.ActualWidth),(int)Math.Max(1,target.ActualHeight),96,96,PixelFormats.Pbgra32);
+            surface.Render(target);
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(surface));
+            using (var output = File.Create(TestFile(name))) png.Save(output);
+        }
+        int Test() {
+            File.WriteAllText(TestFile("test.log"),"");
+            string dir=Directory.CreateDirectory(TestFile("验证 "+Guid.NewGuid().ToString("N").Substring(0,8))).FullName;
+            win.WindowStartupLocation=WindowStartupLocation.Manual;
+            win.ShowInTaskbar=false;
+            quickWin.ShowInTaskbar=false; quickWin.Left=-12000; quickWin.Top=-12000;
+            Pump(200); Snapshot(quickWin,"quick.png"); Layout(false); win.Left=-12000; Pump(120); Snapshot("setup.png");
+            Assert(Get<System.Windows.Controls.ComboBox>("Sources").Items.Count>0,"WPF setup and monitor enumeration");
+            using (var sample=new Forms.Form {ClientSize=new System.Drawing.Size(320,180),Text="DogSC · 采集自检",ShowInTaskbar=false,
+                BackColor=System.Drawing.Color.FromArgb(18,137,85),FormBorderStyle=Forms.FormBorderStyle.FixedSingle}) {
+                sample.Paint += (s,e) => e.Graphics.FillRectangle(System.Drawing.Brushes.White,60,45,130,60);
+                sample.Show(); sample.Refresh(); Pump(120);
+                var area = new CaptureArea { Window=sample.Handle };
+                var r=area.Resolve();
+                using (var rec=new Recorder(dir,r,30,area.Window)) {
+                    rec.Start(false,false,false,false,hwnd);
+                    Pump(1700); rec.EndInput(); sample.Hide();
+                    var captured=rec.Finish();
+                    Assert(captured.Width==r.Width && captured.Height==r.Height && captured.Duration>1 && Math.Abs(captured.Duration-rec.Time)<.15 && !captured.Audio,"gdigrab synthetic HWND -> MP4");
+                    Media.Run("-i screen.mp4 -frames:v 1 -vf scale=320:180 check.png",dir);
+                    using (var bmp=new System.Drawing.Bitmap(Path.Combine(dir,"check.png"))) {
+                        var pixel=bmp.GetPixel(10,10);
+                        Assert(pixel.G>100 && pixel.R<60 && bmp.GetPixel(90,75).R>215,"captured pattern pixels");
+                    }
+                }
+            }
+            using(var sample=new Forms.Form {ClientSize=new System.Drawing.Size(352,192),Text="DogSC · 暂停测试",
+                BackColor=System.Drawing.Color.DarkBlue,ShowInTaskbar=false}) {
+                sample.Show();sample.Refresh();Pump(100);
+                var r=new CaptureArea {Window=sample.Handle};
+                Bar(true);
+                capturePart=take=>{recorder=new Recorder(take,r.Resolve(),30,r.Window);recorder.Start(false,false,false,false,hwnd);};
+                capturePart(Directory.CreateDirectory(Path.Combine(dir,"暂停")).FullName);
+                Pump(1050);AddMark();Hold();
+                for(int k=0;k<100 && busy;k++)Pump(80);
+                Assert(firstEdit!=null && recorder==null && firstEdit.Marks.Count==1,"pause closes capture and saves first take");
+                Pump(250);Hold();Pump(1050);Stop();
+                for(int k=0;k<100 && busy;k++)Pump(80);
+                Assert(project.Clips.Count==2 && project.Assets.Count==1 && !Recording && File.Exists(Path.Combine(Folder,project.Assets[0].File)),"resume and append second recording");
+            }
+            string source=Path.Combine(dir,"sample.mp4");
+            Media.Run("-f lavfi -i testsrc2=size=640x360:rate=30:duration=5 -f lavfi -i sine=frequency=330:duration=5 -c:v libx264 -threads 2 -c:a aac sample.mp4",dir);
+            string target=Directory.CreateDirectory(Path.Combine(dir,"剪辑")).FullName;
+            var video=Media.Import(source,target,30,null);
+            string mixed=Directory.CreateDirectory(Path.Combine(dir,"混音")).FullName;
+            Media.Run("-f lavfi -i sine=frequency=550:duration=0.7 -ar 48000 -ac 2 -c:a pcm_f32le system.wav",mixed);
+            Media.Run("-f lavfi -i sine=frequency=800:duration=1.4 -ar 44100 -ac 1 -c:a pcm_s16le mic.wav",mixed);
+            using (var sample=new Forms.Form { ClientSize=new System.Drawing.Size(340,214), BackColor=System.Drawing.Color.Blue,
+                ShowInTaskbar=false,Text="DogSC · 60 FPS" }) {
+                sample.Show(); sample.Refresh();
+                var area=new CaptureArea { Window=sample.Handle };
+                Bar(true); Pump(150); Snapshot(quickWin,"bar.png");
+                recorder=new Recorder(mixed,area.Resolve(),60,area.Window);
+                recorder.Start(false,false,false,false,hwnd);
+                Pump(800); AddMark(); Pump(800);
+                Stop();
+                for (int attempt=0;attempt<80 && busy;attempt++) Pump(100);
+                sample.Hide();
+                Assert(!busy && media != null && media.Audio && media.Duration>1 && media.Rate>59 && project.Marks.Count==1,
+                    "60 FPS toolbar stop, two synthetic audio inputs, mark, reopen editor");
+            }
+            Assert(video.Audio && Math.Abs(video.Duration-5)<.05,"import with synthetic audio");
+            string events=Path.Combine(dir,"pointer.jsonl");
+            File.WriteAllText(events,"{\"time\":0.4,\"kind\":\"leftClick\",\"location\":{\"x\":0.78,\"y\":0.5}}\n"+
+                "{\"time\":2.1,\"kind\":\"rightClick\",\"location\":{\"x\":0.1,\"y\":0.9}}\n");
+            var p=new Project {Clicks=Project.ReadEvents(events)};
+            p.Clips.Add(new Clip(0,video.Duration));
+            p.Captions=p.ParseSrt("1\n00:00:00,500 --> 00:00:03,400\n测试字幕\nDogSC");
+            p.Mute=true;
+            Load(video,p); win.Left=-12000; Pump(550);
+            Assert(player.NaturalVideoWidth==640,"WPF media playback opened");
+            Seek(2); Cut("S"); Seek(3); Cut("S"); Seek(2.5); Cut("D");
+            Assert(project.Clips.Count==2 && project.Duration==4 && project.Output(2.1)<0 && project.Source(2.5)==3.5,"split, ripple delete and clock mapping");
+            Undo(); Assert(project.Clips.Count==3,"undo");
+            Seek(2.5); Cut("D"); Seek(1.2); Pump(180);
+            project.Mute=false;
+            Snapshot("editor.png");
+            Export(false); Pump(120); Snapshot("export.png"); CloseExportDialog(); Pump(60);
+            win.Width=1366; win.Height=728; Pump(160); win.UpdateLayout(); Snapshot("editor-1366.png"); win.Width=1380; win.Height=875; Pump(120);
+            Assert(Save(),"save project");
+            var reopened=Project.Load(File.ReadAllText(EditPath),video.Duration);
+            Assert(reopened.Clicks.Count==2 && reopened.Srt().Contains("00:00:02,400"),"reopen and retime bilingual SRT");
+            var plan=new AutoZoom(reopened);
+            Assert(plan.Frame(1.2,640,360).Width==400 && plan.Frame(2.1,640,360).Width==640,"1.6x zoom and cut boundary");
+            string dest=Path.Combine(dir,"成片.mp4");
+            video.Export(reopened,dest,false,false,CancellationToken.None,null);
+            var result=Media.Probe(dest);
+            Assert(result.Audio && Math.Abs(result.Duration-4)<.05 && result.Width==640,"H.264 export with audio, zoom, captions and cuts");
+            Media.Run("-ss 1.2 -i 成片.mp4 -frames:v 1 "+Media.Q(TestFile("export-"+Path.GetFileName(dir)+".png")),dir);
+            reopened.Clips.Clear();
+            reopened.Clips.Add(new Clip(8.0/30,32.0/30));
+            reopened.Clips.Add(new Clip(47.0/30,83.0/30));
+            string exact=Path.Combine(dir,"frames.mp4");
+            reopened.Follow=false;
+            video.Export(reopened,exact,false,false,CancellationToken.None,null);
+            Assert(Math.Abs(Media.Probe(exact).Duration-2)<.001,"fractional cuts retain exactly 60 frames");
+            var cancelled = new CancellationToken(true);
+            try {
+                video.Export(reopened,exact,false,false,cancelled,null);
+                throw new Exception("Cancellation did not take effect");
+            } catch (OperationCanceledException) {
+                Assert(Math.Abs(Media.Probe(exact).Duration-2)<.001,"cancel preserves existing destination");
+            }
+            reopened.Mute=true;
+            reopened.Follow=false;
+            reopened.Captions.Clear();
+            video.Export(reopened,Path.Combine(dir,"silent.mp4"),true,false,CancellationToken.None,null);
+            Assert(!Media.Probe(Path.Combine(dir,"silent.mp4")).Audio,"HEVC silent export");
+            Assert(Recorder.Devices()!=null,"DirectShow device enumeration without opening devices");
+            var old=Project.Load("{\"Version\":1,\"Clips\":[{\"Start\":0,\"End\":5}]}",5);
+            Assert(old.Version==2 && old.Clips[0].Speed==1,"version 1 project migration");
+            var montage=old;
+            File.Copy(source,Path.Combine(target,"piece.mp4"));
+            File.Copy(Path.Combine(dir,"check.png"),Path.Combine(target,"logo.png"));
+            File.Copy(Path.Combine(mixed,"mic.m4a"),Path.Combine(target,"music.m4a"));
+            montage.Assets.Add(new Asset {Origin=5,Duration=5,File="piece.mp4",Name="第二段",Audio=true});
+            montage.Clips.Clear();
+            montage.Clips.Add(new Clip(6,8){Speed=2});
+            montage.Clips.Add(new Clip(1,3){Speed=.5});
+            montage.Clips.Add(new Clip(0,1));
+            montage.Shape=3; montage.Margin=7;montage.Radius=6;montage.Theme=1;
+            montage.Layers.Add(new Layer {Kind="image",File="logo.png",Label="图标",Start=1,End=2,X=.1,Y=.1});
+            montage.Layers.Add(new Layer {Kind="video",File="piece.mp4",Label="摄像头",Start=1,End=3,Mirror=true});
+            montage.Layers.Add(new Layer {Kind="audio",File="music.m4a",Label="配乐",Start=1,End=2.2,Volume=.5});
+            montage.Layers.Add(new Layer {Kind="title",Label="DogSC",Start=1,End=1.8});
+            montage.Layers.Add(new Layer {Kind="mask",Label="遮挡",Start=1,End=2,X=.4,Y=.1});
+            montage.Layers.Add(new Layer {Kind="spot",Label="聚光",Start=2.2,End=2.8});
+            montage.Captions.Add(new Caption {Text="剪辑验证\nWindows",Start=1,End=2});
+            montage=Project.Load(Project.Json().Serialize(montage),5);
+            Assert(montage.Duration==6 && Math.Abs(montage.Source(1.5)-1.25)<.001 && montage.Output(1.5)==2,"reorder and segment retiming");
+            Load(video,montage);win.Left=-12000;Tab(4);Seek(1.6);Pump(680);Snapshot("canvas.png");
+            MoveClip(1);Undo();Redo();Assert(project.Clips[1].Start==0,"move clip, undo and redo");
+            Undo();Seek(1.6);Pump(250);montage=project;
+            string full=Path.Combine(dir,"studio.mp4");
+            video.Export(montage,full,false,false,CancellationToken.None,null);
+            var composed=Media.Probe(full);
+            Assert(composed.Audio && composed.Width==640 && composed.Height==640 && Math.Abs(composed.Duration-6)<.1,"square composition, rounded frame, overlay, mirror, privacy, title, spotlight and mix");
+            Media.Run("-ss 1.6 -i studio.mp4 -frames:v 1 studio.png",dir);
+            using(var frame=new System.Drawing.Bitmap(Path.Combine(dir,"studio.png"))) {
+                var mask=frame.GetPixel(285,90);
+                Assert(mask.R+mask.G+mask.B<32 && frame.GetPixel(74,74).G>90,"exported privacy and overlay pixel positions");
+            }
+            string song=Path.Combine(dir,"music-out.m4a");
+            video.Export(montage,song,false,false,CancellationToken.None,null);
+            Assert(Math.Abs(AudioDuration(song)-6)<.06,"mixed M4A duration");
+            Media.Run("-f lavfi -i sine=frequency=550:duration=1 -af apad=pad_dur=1.6 -ar 16000 -ac 1 speech.wav",dir);
+            var ranges=KeepRanges(old,SpeechIntervals(Path.Combine(dir,"speech.wav"),2.6));
+            Assert(ranges.Count>0 && ranges[0].Length<1.3,"local silence detection");
+            string spoken=Path.Combine(dir,"zh-test.wav");
+            if(System.Speech.Recognition.SpeechRecognitionEngine.InstalledRecognizers().Any(x=>x.Culture.Name=="zh-CN")) {
+                using(var synth=new System.Speech.Synthesis.SpeechSynthesizer()) {
+                    var cn=synth.GetInstalledVoices().FirstOrDefault(x=>x.VoiceInfo.Culture.Name=="zh-CN");
+                    if(cn!=null) {
+                        synth.SelectVoice(cn.VoiceInfo.Name); synth.SetOutputToWaveFile(spoken);
+                        synth.Speak("大家好，欢迎使用屏幕录制软件。现在我们开始测试语音识别。");
+                        synth.SetOutputToNull();
+                        var lines=Task.Run(()=>Dictate(spoken));
+                        Assert(lines.Wait(15000) && lines.Result.Count>0 && lines.Result.All(x=>x.End>x.Start),"offline Mandarin recognition with a local synthetic voice");
+                        File.AppendAllText(TestFile("test.log"),string.Join(" ",lines.Result.Select(x=>x.Text))+"\n");
+                    }
+                }
+            }
+            var legacy=Directory.CreateDirectory(Path.Combine(dir,"旧工程.dogscproject")).FullName;
+            var pkg=Directory.CreateDirectory(Path.Combine(legacy,"media")).FullName;
+            File.Copy(source,Path.Combine(pkg,"screen.mp4"));
+            File.Copy(source,Path.Combine(pkg,"camera.mp4"));
+            File.Copy(song,Path.Combine(pkg,"microphone.m4a"));
+            var doc=Path.Combine(legacy,"project.json");
+            File.WriteAllText(doc,@"{""app"":""dogsc-windows"",""schema"":1,""media"":{""screen"":{""frameRate"":30},""microphone"":{""duration"":4.5,""offset"":-0.2},""camera"":{""duration"":5,""offset"":0.1}},""markers"":[{""time"":2.5}],""timeline"":{""segments"":[{""sourceStart"":0,""sourceEnd"":2,""speed"":1},{""sourceStart"":3,""sourceEnd"":5,""speed"":2}]}}");
+            File.WriteAllText(Path.Combine(pkg,"pointer.json"),@"{""events"":[{""time"":0,""kind"":""move"",""x"":0.1,""y"":0.2},{""time"":0.3,""kind"":""leftClick"",""x"":0.5,""y"":0.5}]}");
+            string migrated=Directory.CreateDirectory(Path.Combine(dir,"新版副本")).FullName;
+            Media oldMedia;var converted=Community.Import(doc,migrated,out oldMedia);
+            converted=Project.Load(File.ReadAllText(Path.Combine(migrated,"edit.dogscwin")),oldMedia.Duration);
+            Assert(converted.Pointer && converted.Clicks.Count==1 && converted.Marks.Count==1 && converted.Layers.Count==2 && converted.Duration==3 && converted.Layers[0].Offset==.2,"community project timeline, cursor, audio offset, markers and camera");
+            converted.Layers.First(x=>x.Kind=="video").Shape=2;
+            converted.Feedback=1;
+            File.Copy(Path.Combine(dir,"check.png"),Path.Combine(migrated,"wall.png"));
+            converted.Wallpaper="wall.png";
+            converted.ExportHeight=1080; converted.ExportRate=60;
+            Load(oldMedia,converted); win.Left=-12000; Tab(4); Seek(.4); Pump(450); Snapshot("pointer.png");
+            string migratedVideo=Path.Combine(migrated,"export.mp4");
+            oldMedia.Export(converted,migratedVideo,false,false,CancellationToken.None,null);
+            var oldExport=Media.Probe(migratedVideo);
+            Assert(oldExport.Width==1920 && oldExport.Height==1080 && oldExport.Rate==60 && Math.Abs(oldExport.Duration-3)<.06,"community 1080p60 export");
+            Media.Run("-ss 0.4 -i export.mp4 -vf scale=768:432 -frames:v 1 cover.png",migrated);
+            Media.Run("-ss 0.4 -i export.mp4 -vf crop=200:160:860:460 -frames:v 1 cursor.png",migrated);
+            dragItem=project.Clips[0];dragFrom=0;dragEdge=1;dragX=0;dragDelta=-timeline.ActualWidth/6;
+            FinishTrack(false); Assert(Math.Abs(project.Clips[0].End-1.5)<.001,"frame-snapped timeline edge trim");
+            File.AppendAllText(TestFile("test.log"),dir+"\n");
+            win.Close();
+            return 0;
+        }
+    }
+}

@@ -1,0 +1,435 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using Path=System.IO.Path;
+
+namespace DogSC {
+    partial class Studio {
+        readonly Dictionary<Layer,FrameworkElement> elements=new Dictionary<Layer,FrameworkElement>();
+        readonly HashSet<Layer> running=new HashSet<Layer>();
+        bool syncTracks,focused;
+        PointerTrack pointers;
+        static SolidColorBrush Ink(string hex) {return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));}
+        string Folder { get { return Path.GetDirectoryName(media.PathName); } }
+        void ResetLayers() {
+            foreach(var el in elements.Values.OfType<MediaElement>()) el.Close();
+            Get<Canvas>("Overlays").Children.Clear();
+            elements.Clear(); running.Clear();
+        }
+        static BitmapImage Bitmap(string path) {
+            var img=new BitmapImage();
+            img.BeginInit(); img.CacheOption=BitmapCacheOption.OnLoad; img.UriSource=new Uri(path); img.EndInit();
+            img.Freeze(); return img;
+        }
+        void BuildLayers() {
+            ResetLayers();
+            foreach(var layer in project.Layers.Where(x=>!x.Hidden)) {
+                var l=layer;
+                FrameworkElement el;
+                if (l.Kind=="mask" || l.Kind=="spot") el=new System.Windows.Shapes.Path { Fill=l.Kind=="mask"?Brushes.Black:Ink("#88000000") };
+                else if(l.Kind=="title") el=new TextBlock {Foreground=Brushes.White,FontWeight=FontWeights.Bold,Text=l.Label,TextAlignment=TextAlignment.Center,
+                    TextWrapping=TextWrapping.Wrap,Effect=new DropShadowEffect { BlurRadius=4,ShadowDepth=2 }};
+                else {
+                    string file=Path.Combine(Folder,l.File);
+                    if(!File.Exists(file)) { Status("缺少素材  "+l.Label); continue; }
+                    if(l.Kind=="image") el=new Image { Source=Bitmap(file), Stretch=Stretch.UniformToFill };
+                    else {
+                        var track=new MediaElement {LoadedBehavior=MediaState.Manual,UnloadedBehavior=MediaState.Manual,
+                            ScrubbingEnabled=true,Stretch=Stretch.UniformToFill,IsMuted=!l.Sound,Volume=0 };
+                        track.MediaFailed+=(s,e)=>Status("无法预览  "+l.Label);
+                        track.MediaOpened+=(s,e)=>{ if(project!=null) {syncTracks=true; Preview();} };
+                        track.Source=new Uri(file); track.Play(); track.Pause();
+                        el=track;
+                    }
+                }
+                el.MouseLeftButtonDown+=(s,e)=>{
+                    Pause(); selection=l; Tab(l.Sound?3:l.Kind=="title"?1:0); e.Handled=true;
+                };
+                elements[l]=el; Get<Canvas>("Overlays").Children.Add(el);
+            }
+            syncTracks=true;
+        }
+        void Preview() {
+            if(project==null || camera==null || active>=project.Clips.Count) return;
+            var comp=new Composition(project,media,false);
+            var view=Get<Grid>("Viewport"); var stage=Get<Grid>("Stage"); var screen=Get<Grid>("Screen");
+            var matte=Get<Border>("Matte");
+            double k=Math.Min(view.ActualWidth/comp.W,view.ActualHeight/comp.H);
+            if(k<=0) return;
+            double w=stage.Width=comp.W*k,h=stage.Height=comp.H*k;
+            if(!playing || syncTracks || w!=lastW || h!=lastH) {
+                var colors=Composition.Colors[project.Theme];
+                stage.Background=new LinearGradientBrush(Ink(colors[0]).Color,Ink(colors[1]).Color,45);
+                if(project.Wallpaper!=null) {
+                    var path=Path.Combine(Folder,project.Wallpaper);
+                    if(path!=wallpaperPath && File.Exists(path)) {
+                        wallpaperPath=path;wallpaper=new ImageBrush(Bitmap(path)){Stretch=Stretch.UniformToFill};
+                    }
+                    if(path==wallpaperPath)stage.Background=wallpaper;
+                }
+                matte.Width=screen.Width=comp.Frame.Width*k; matte.Height=screen.Height=comp.Frame.Height*k;
+                matte.CornerRadius=new CornerRadius(comp.Radius*k);
+                matte.Effect=project.Shadow && (comp.Frame.Width!=comp.W || comp.Frame.Height!=comp.H)?
+                    new DropShadowEffect {BlurRadius=h*.055,ShadowDepth=h*.012,Opacity=.45,Direction=270}:null;
+                screen.Clip=new RectangleGeometry(new Rect(0,0,screen.Width,screen.Height),comp.Radius*k,comp.Radius*k);
+                lastW=w; lastH=h;
+            }
+            var crop=camera.Frame(position,media.Width,media.Height);
+            double sx=media.Width/(double)crop.Width,sy=media.Height/(double)crop.Height;
+            double tx=crop.Left*screen.Width/crop.Width;
+            player.RenderTransform=new MatrixTransform(project.Flip?-sx:sx,0,0,sy,project.Flip?screen.Width+tx:-tx,-crop.Top*screen.Height/crop.Height);
+            var pointer=pointers==null?null:pointers.At(project,comp,media,crop,position);
+            Visible("Arrow",pointer!=null);Visible("Pulse",pointer!=null && pointer.Opacity>0);
+            if(pointer!=null) {
+                var arrow=Get<System.Windows.Shapes.Path>("Arrow");
+                arrow.RenderTransform=new ScaleTransform(pointer.Size*k,pointer.Size*k);
+                Canvas.SetLeft(arrow,k*pointer.X);Canvas.SetTop(arrow,k*pointer.Y);
+                var ring=Get<Ellipse>("Pulse"); ring.Opacity=pointer.Opacity;
+                ring.Width=ring.Height=2*k*pointer.Ring;ring.StrokeThickness=Math.Max(1,k*pointer.Size*.075);
+                Canvas.SetLeft(ring,k*(pointer.X-pointer.Ring)); Canvas.SetTop(ring,k*(pointer.Y-pointer.Ring));
+            }
+            double volume=Get<Slider>("Monitor").Value;
+            player.Volume=Math.Min(1,project.Volume*volume);
+            player.IsMuted=project.Mute || voice!=null;
+            double source=project.Source(position);
+            foreach(var pair in elements) {
+                var l=pair.Key; var el=pair.Value;
+                bool visible=l.Contains(source);
+                el.Visibility=visible?Visibility.Visible:Visibility.Hidden;
+                var track=el as MediaElement;
+                if(track!=null) {
+                    if(!visible) {
+                        if(running.Remove(l)) track.Pause();
+                        continue;
+                    }
+                    double local=source-l.Start+l.Offset;
+                    track.Volume=Math.Min(1,volume*l.Volume); track.IsMuted=!l.Sound || project.Mute || voice!=null;
+                    track.SpeedRatio=project.Clips[active].Speed;
+                    if(syncTracks || !running.Contains(l) || Math.Abs(track.Position.TotalSeconds-local)>.32)
+                        track.Position=TimeSpan.FromSeconds(local);
+                    if(playing && running.Add(l)) track.Play();
+                    if(!playing && running.Remove(l)) track.Pause();
+                }
+                if(!visible) continue;
+                if(l.Sound) {el.Width=el.Height=1; el.Opacity=0;continue;}
+                var box=comp.Box(l);
+                if(l.Kind=="title") {
+                    var title=(TextBlock)el;
+                    title.FontSize=Math.Max(10,h*.073); title.Width=w; title.Text=l.Label;
+                    Canvas.SetTop(title,h/2-title.FontSize*.7);
+                } else if(l.Kind=="mask" || l.Kind=="spot") {
+                    Geometry g=new RectangleGeometry(new Rect(box.X*k,box.Y*k,box.Width*k,box.Height*k));
+                    if(l.Kind=="spot") g=new CombinedGeometry(GeometryCombineMode.Exclude,new RectangleGeometry(new Rect(0,0,w,h)),g);
+                    ((System.Windows.Shapes.Path)el).Data=g;
+                } else {
+                    el.Width=box.Width*k; el.Height=box.Height*k;
+                    Canvas.SetLeft(el,box.X*k); Canvas.SetTop(el,box.Y*k);
+                    double corner=Composition.Corner(l,box)*k;
+                    el.Clip=new RectangleGeometry(new Rect(0,0,el.Width,el.Height),corner,corner);
+                    el.RenderTransform=l.Mirror?new ScaleTransform(-1,1,el.Width/2,0):null;
+                }
+            }
+            syncTracks=false;
+            var sub=project.Captions.FirstOrDefault(x=>x.Contains(source));
+            Visible("Subtitle",sub!=null);
+            if(sub!=null) {
+                var label=Get<TextBlock>("Subtitle");
+                label.Text=project.Bilingual?sub.Text:sub.Text.Split('\n')[0];
+                label.FontSize=Math.Max(8,h*project.CaptionSize/100);
+                label.Background=new SolidColorBrush(Color.FromArgb((byte)(project.CaptionOpacity*2.55),0,0,0));
+                label.Margin=new Thickness(5,0,5,h*project.CaptionBottom/100);
+            }
+        }
+        Ellipse headKnob;
+        double lastW,lastH;
+        string wallpaperPath;
+        ImageBrush wallpaper;
+        void FocusView() {
+            focused=!focused;
+            foreach(var id in new[]{"Library","Inspector","CutPanel","Rail"}) Visible(id,!focused);
+            Get<Button>("FocusMode").Content=focused?"退出预览":"专注预览";
+            Get<Border>("StatusHost").Margin=focused?new Thickness(0,0,0,16):new Thickness(0,0,0,Get<Border>("CutPanel").Height+52);
+        }
+        readonly Dictionary<string,BitmapSource> strips=new Dictionary<string,BitmapSource>();
+        int filmVersion;
+        async void LoadFilmstrip() {
+            int version=++filmVersion;
+            string dir=Folder;
+            strips.Clear();
+            var sources=new[]{new Asset {File="screen.mp4",Duration=media.Duration}}.Concat(project.Assets).ToArray();
+            foreach(var a in sources) {
+                if(version!=filmVersion || project==null) return;
+                string file=Path.Combine(dir,a.File);
+                string name=Path.Combine(Path.GetTempPath(),"dogsc-"+Guid.NewGuid().ToString("N")+".jpg");
+                try {
+                    double span=a.Duration;
+                    await Task.Run(()=>Media.Run("-threads 2 -i "+Media.Q(file)+" -an -vf \"fps="+Media.Num(12/span)+":round=up,scale=128:72,tile=12x1\" -frames:v 1 -q:v 5 "+Media.Q(name),dir));
+                    if(version==filmVersion && project!=null && File.Exists(name)) {
+                        strips[a.File]=Bitmap(name); DrawTimeline();
+                    }
+                } catch(Exception) { /* The editor remains usable without thumbnails. */ }
+                finally { if(File.Exists(name)) File.Delete(name); }
+            }
+        }
+        static FrameworkElement TrackLabel(string name,double height,string icon) {
+            var row=new StackPanel { Orientation=Orientation.Horizontal, Height=height, VerticalAlignment=VerticalAlignment.Top, Margin=new Thickness(14,0,0,0) };
+            if(icon!=null) {
+                var glyph=Ui.Icon(icon,16,"#8A8B90");
+                glyph.Margin=new Thickness(0,0,7,0);
+                glyph.VerticalAlignment=VerticalAlignment.Center;
+                row.Children.Add(glyph);
+            }
+            row.Children.Add(new TextBlock { Text=name, FontSize=12, FontWeight=FontWeights.SemiBold, Foreground=Ui.Brush("#55565B"), VerticalAlignment=VerticalAlignment.Center });
+            return row;
+        }
+        Border AddPill(double x,double y,double width,double height,string text,string background,string foreground,object tag) {
+            if(width<=0.8) return null;
+            var pill=new Border {
+                Width=Math.Max(1,width-2), Height=height, Background=Ui.Brush(background), CornerRadius=new CornerRadius(7), Tag=tag,
+                BorderBrush=Brushes.Transparent, BorderThickness=new Thickness(1.5), ClipToBounds=true,
+                Child=new TextBlock { Text=text, FontSize=11, FontWeight=FontWeights.SemiBold, Foreground=Ui.Brush(foreground),
+                    Margin=new Thickness(8,0,6,0), VerticalAlignment=VerticalAlignment.Center, TextTrimming=TextTrimming.CharacterEllipsis }
+            };
+            if(tag!=null) pill.Cursor=Cursors.SizeWE;
+            Canvas.SetLeft(pill,x+1); Canvas.SetTop(pill,y); timeline.Children.Add(pill);
+            return pill;
+        }
+        void AddHair(double y,double width) {
+            var line=new Line { X1=0, X2=width, Y1=y, Y2=y, Stroke=Ui.Brush("#14000000"), StrokeThickness=1, IsHitTestVisible=false };
+            timeline.Children.Add(line);
+        }
+        double motionTop=160;
+        readonly Dictionary<Layer,int> lanes=new Dictionary<Layer,int>();
+        int PackLayers(bool audio) {
+            var ends=new List<double>();
+            foreach(var l in project.Layers.Where(x=>x.Sound==audio).OrderBy(x=>x.Start)) {
+                int index=ends.FindIndex(t=>t<=l.Start+.00001);
+                if(index<0){index=ends.Count;ends.Add(l.End);} else ends[index]=l.End;
+                lanes[l]=index;
+            }
+            return ends.Count;
+        }
+        void DrawTimeline() {
+            if(project==null || timeline.ActualWidth<=0) return;
+            timeline.Children.Clear(); lanes.Clear();
+            int overlays=PackLayers(false),voices=PackLayers(true);
+            bool hasCaps=project.Captions.Count>0;
+            const double ruler=30, mainTop=30, mainBottom=122, zoomH=56, capH=34, overlayH=36, audioH=42;
+            double zoomTop=mainBottom;
+            double y=zoomTop+zoomH;
+            double capTop=y; if(hasCaps) y+=capH;
+            double overlayTop=y; y+=overlays*overlayH;
+            double audioTop=y; y+=voices*audioH;
+            double total=y;
+            motionTop=zoomTop;
+            timeline.Height=total+6;
+
+            var labels=Get<StackPanel>("TrackLabels");
+            labels.Children.Clear();
+            labels.Children.Add(new TextBlock { Height=ruler });
+            labels.Children.Add(TrackLabel("画面",92,"canvas"));
+            labels.Children.Add(TrackLabel("运镜",zoomH,"motion"));
+            if(hasCaps) labels.Children.Add(TrackLabel("字幕",capH,"captions"));
+            for(int j=0;j<overlays;j++) labels.Children.Add(TrackLabel(overlays>1?"叠加 "+(j+1):"叠加",overlayH,"copy"));
+            for(int j=0;j<voices;j++) labels.Children.Add(TrackLabel(voices>1?"声音 "+(j+1):"声音",audioH,"speaker"));
+
+            double W=timeline.ActualWidth, unit=W/project.Duration;
+            // 标尺
+            int ticks=Math.Max(2,(int)(W/92));
+            for(int i=0;i<ticks;i++) {
+                double tx=W*i/ticks;
+                var tick=new Line { X1=tx, X2=tx, Y1=0, Y2=ruler, Stroke=Ui.Brush("#1A000000"), StrokeThickness=1, IsHitTestVisible=false };
+                timeline.Children.Add(tick);
+                var text=new TextBlock { Text=ShortTime(project.Duration*i/ticks), FontSize=11, Foreground=Ui.Brush("#8A8B90"), IsHitTestVisible=false };
+                Canvas.SetLeft(text,tx+5); Canvas.SetTop(text,5); timeline.Children.Add(text);
+                double mid=tx+W/ticks/2;
+                timeline.Children.Add(new Line { X1=mid, X2=mid, Y1=18, Y2=ruler, Stroke=Ui.Brush("#0D000000"), StrokeThickness=1, IsHitTestVisible=false });
+            }
+            AddHair(ruler,W); AddHair(mainBottom,W); AddHair(zoomTop+zoomH,W);
+            if(hasCaps) AddHair(capTop+capH,W);
+            for(int j=0;j<overlays;j++) AddHair(overlayTop+(j+1)*overlayH,W);
+            for(int j=0;j<voices;j++) AddHair(audioTop+(j+1)*audioH,W);
+
+            double x=0;
+            for(int i=0;i<project.Clips.Count;i++) {
+                var c=project.Clips[i];
+                double width=c.Length*unit;
+                bool selected=i==active;
+                var asset=project.Find(c.Start); string file=asset==null?"screen.mp4":asset.File;
+                var inner=new Canvas { ClipToBounds=true, Background=Ui.Brush("#2A2B30") };
+                BitmapSource strip;
+                if(strips.TryGetValue(file,out strip)) {
+                    double span=asset==null?media.Duration:asset.Duration;
+                    for(double dx=0;dx<width;dx+=135) {
+                        double local=project.Local(c.Start)+dx/unit*c.Speed;
+                        int idx=Math.Max(0,Math.Min(11,(int)(12*local/span)));
+                        var tile=new Image { Source=new CroppedBitmap(strip,new Int32Rect(128*idx,0,128,72)), Width=136, Height=77, Stretch=Stretch.UniformToFill };
+                        Canvas.SetLeft(tile,dx); inner.Children.Add(tile);
+                    }
+                }
+                var badge=new Border {
+                    Background=Ui.Brush("#A6000000"), CornerRadius=new CornerRadius(7), Padding=new Thickness(7,2,7,2),
+                    HorizontalAlignment=HorizontalAlignment.Right, VerticalAlignment=VerticalAlignment.Top, Margin=new Thickness(0,6,6,0),
+                    Child=new TextBlock { Text="第 "+(i+1)+" 段  ·  "+c.Length.ToString("0.0")+"s"+(c.Speed!=1?"   ×"+c.Speed:""),
+                        Foreground=Brushes.White, FontSize=11, FontWeight=FontWeights.SemiBold }
+                };
+                var content=new Grid { ClipToBounds=true };
+                content.Children.Add(inner); content.Children.Add(badge);
+                var frame=new Border {
+                    Tag=c, Child=content, CornerRadius=new CornerRadius(10), ClipToBounds=true,
+                    BorderThickness=new Thickness(2), BorderBrush=selected?Ui.Brush("#B9812F"):Ui.Brush("#26000000"),
+                    Width=Math.Max(2,width-2), Height=72, Cursor=Cursors.Hand
+                };
+                Canvas.SetTop(frame,mainTop+10); Canvas.SetLeft(frame,x+1); timeline.Children.Add(frame);
+
+                foreach(var cap in project.Captions) {
+                    double a=Math.Max(c.Start,cap.Start), b=Math.Min(c.End,cap.End);
+                    if(b>a) {
+                        var pill=AddPill(x+c.At(a)*unit,capTop+6,(b-a)*unit/c.Speed,22,cap.Text.Split('\n')[0],
+                            chosen==cap?"#B9812F":"#EFE3CC",chosen==cap?"#FFFFFF":"#6B4A16",cap);
+                        if(chosen==cap && pill!=null) pill.BorderBrush=Ui.Brush("#1D1D1F");
+                    }
+                }
+                foreach(var l in project.Layers) {
+                    double a=Math.Max(c.Start,l.Start), b=Math.Min(c.End,l.End);
+                    if(b<=a) continue;
+                    string bg,fg;
+                    if(l.Hidden) { bg="#EDEDEA"; fg="#9A9BA0"; }
+                    else if(l.Sound) { bg="#E3F2E8"; fg="#24633F"; }
+                    else if(l.Kind=="title") { bg="#EFE3CC"; fg="#6B4A16"; }
+                    else if(l.Kind=="mask") { bg="#ECECEA"; fg="#4A4B50"; }
+                    else if(l.Kind=="spot") { bg="#F7EBD6"; fg="#7A5320"; }
+                    else { bg="#E3F2E8"; fg="#24633F"; }
+                    double laneY=(l.Sound?audioTop+(lanes.ContainsKey(l)?lanes[l]:0)*audioH:overlayTop+(lanes.ContainsKey(l)?lanes[l]:0)*overlayH)+ (l.Sound?8:6);
+                    double laneH=l.Sound?26:24;
+                    string name=l.Sound && l.Hidden?"已静音   "+l.Label:l.Label;
+                    var pill=AddPill(x+c.At(a)*unit,laneY,(b-a)*unit/c.Speed,laneH,name,bg,fg,l);
+                    if(pill!=null && l==selection) pill.BorderBrush=Ui.Brush("#B9812F");
+                }
+                // 标记
+                foreach(double mark in project.Marks.Where(c.Contains)) {
+                    double mx=x+c.At(mark)*unit;
+                    var flag=new System.Windows.Shapes.Path { Data=Geometry.Parse("M0,0 H9 L6.5,4.5 L9,9 H0 Z"), Fill=Ui.Brush("#D9463B"), IsHitTestVisible=false };
+                    Canvas.SetLeft(flag,mx+1); Canvas.SetTop(flag,4); timeline.Children.Add(flag);
+                    timeline.Children.Add(new Line { X1=mx, X2=mx, Y1=4, Y2=15, Stroke=Ui.Brush("#D9463B"), StrokeThickness=1.6, IsHitTestVisible=false });
+                }
+                x+=width;
+            }
+            // 运镜轨：琥珀色缩放片段 + 斜纹过渡尾
+            var clicks=project.Clicks.Where(c=>project.Output(c.time)>=0).Select(c=>project.Output(c.time)).OrderBy(t=>t).ToList();
+            for(int i=0;i<clicks.Count;) {
+                double startT=Math.Max(0,clicks[i]-.35), last=clicks[i];
+                int j=i+1;
+                while(j<clicks.Count && clicks[j]-clicks[j-1]<=1.4) { last=clicks[j]; j++; }
+                double endT=Math.Min(project.Duration,last+.95);
+                if(endT<=startT) endT=Math.Min(project.Duration,startT+.6);
+                double tailEnd=Math.Min(project.Duration,endT+.7);
+                double bx=startT*unit, bw=Math.Max(1,(endT-startT)*unit);
+                bool tail=tailEnd>endT;
+                var body=new Border {
+                    Width=Math.Max(1,bw), Height=40, Background=Ui.Brush("#DCCBA7"), ToolTip="点击自动运镜，右击可移除",
+                    CornerRadius=new CornerRadius(10,tail?0:10,tail?0:10,10), ClipToBounds=true,
+                    Child=new TextBlock { Text=project.Zoom.ToString("0.0")+"×", FontSize=12, FontWeight=FontWeights.SemiBold, Foreground=Ui.Brush("#4E3D1B"),
+                        HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center }
+                };
+                Canvas.SetLeft(body,bx); Canvas.SetTop(body,zoomTop+8); timeline.Children.Add(body);
+                if(tail) {
+                    double tw=Math.Max(1,(tailEnd-endT)*unit);
+                    var hatch=new Canvas { Width=tw, Height=40, ClipToBounds=true };
+                    for(double d=-44; d<tw+44; d+=8) {
+                        hatch.Children.Add(new Line { X1=d, Y1=40, X2=d+44, Y2=0, Stroke=Ui.Brush("#55B9812F"), StrokeThickness=3.2 });
+                    }
+                    var tailBox=new Border { Width=tw, Height=40, CornerRadius=new CornerRadius(0,10,10,0), ClipToBounds=true, Child=hatch, IsHitTestVisible=true, ToolTip="运镜退出过渡" };
+                    Canvas.SetLeft(tailBox,endT*unit); Canvas.SetTop(tailBox,zoomTop+8); timeline.Children.Add(tailBox);
+                }
+                i=j;
+            }
+            double hue=Math.Max(1,Math.Min(W-1,position*unit));
+            head=AddLine(hue,0,total,Ui.Brush("#1D1D1F"),2);
+            head.IsHitTestVisible=false;
+            headKnob=new Ellipse { Width=12, Height=12, Fill=Ui.Brush("#1D1D1F"), IsHitTestVisible=false };
+            Canvas.SetLeft(headKnob,hue-6); Canvas.SetTop(headKnob,0); timeline.Children.Add(headKnob);
+        }
+        Clip dragItem,clipboardClip;
+        int dragFrom,dragEdge;
+        double dragX,dragDelta;
+        bool DragTrack(double x) {
+            if(dragItem==null) return false;
+            dragDelta=x-dragX;
+            if(Math.Abs(dragDelta)<3) return true;
+            double at=Math.Min(project.Duration,Math.Max(0,x/timeline.ActualWidth*project.Duration));
+            head.X1=head.X2=x;
+            Status((dragEdge==0?"移动到 ":"修剪到 ")+ShortTime(at)+"    Esc 取消");
+            return true;
+        }
+        void FinishTrack(bool cancel) {
+            var item=dragItem;dragItem=null;
+            if(item==null) return;
+            if(cancel || Math.Abs(dragDelta)<3 || dragFrom>=project.Clips.Count) {Display();return;}
+            double target=Math.Max(0,Math.Min(project.Duration,(dragX+dragDelta)/timeline.ActualWidth*project.Duration));
+            var clip=project.Clips[dragFrom];
+            double delta=Math.Round(dragDelta/timeline.ActualWidth*project.Duration*clip.Speed*project.Fps)/project.Fps;
+            bool primary=project.Clips.Contains(item);
+            if(primary && dragEdge==0) {
+                int to=project.Index(target);
+                if(to!=dragFrom) {
+                    Remember(); project.Clips.RemoveAt(dragFrom);project.Clips.Insert(to,item);
+                    position=project.Offset(to);
+                }
+            } else {
+                var asset=project.Find(item.Start);
+                double lo=asset==null?0:asset.Origin,hi=asset==null?media.Duration:asset.Origin+asset.Duration;
+                double a=item.Start,b=item.End;
+                if(dragEdge<0) a=Math.Max(lo,a+delta);
+                else if(dragEdge>0) b=Math.Min(hi,b+delta);
+                else { delta=Math.Max(-a,Math.Min(project.Extent(media.Duration)-b,delta));a+=delta;b+=delta; }
+                if(b-a<1.0/project.Fps-.00001 || a<0) {Display();return;}
+                Remember();
+                var layer=item as Layer;
+                if(layer!=null && dragEdge<0 && (layer.Sound || layer.Kind=="video")) {
+                    a=Math.Max(a,item.Start-layer.Offset);
+                    layer.Offset+=a-item.Start;
+                }
+                item.Start=a;item.End=b;
+                if(primary) position=project.Offset(dragFrom);
+            }
+            Update();Status("时间线已更新。");
+        }
+        bool HandleTrack(MouseButtonEventArgs e) {
+            var el=e.OriginalSource as FrameworkElement;
+            while(el!=null && el!=timeline && el.Tag==null) el=VisualTreeHelper.GetParent(el) as FrameworkElement;
+            if(el==null || el.Tag==null) return false;
+            Pause();
+            var item=el.Tag as Clip;
+            double x=e.GetPosition(timeline).X;
+            double at=x/timeline.ActualWidth*project.Duration;
+            double relative=e.GetPosition(el).X;
+            int edge=relative<=7?-1:relative>=el.ActualWidth-7?1:0;
+            int from=project.Index(at);
+            Seek(at);
+            if(item!=null && e.ClickCount==1) {
+                dragItem=item; dragFrom=from; dragEdge=edge; dragX=x; dragDelta=0;
+                timeline.CaptureMouse();
+                Status("拖动片段边缘修剪，拖动中部移动，Esc 取消。");
+            }
+            if(item!=null && project.Clips.Contains(item)) {
+                selection=null;
+                if(tab==0) Panels();
+                if(e.ClickCount==2) ToggleMark();
+                return true;
+            }
+            chosen=el.Tag as Caption; selection=el.Tag as Layer;
+            Tab(chosen!=null?2:selection.Sound?3:selection.Kind=="title"?1:0);
+            DrawTimeline(); return true;
+        }
+    }
+}

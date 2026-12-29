@@ -1,0 +1,204 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+namespace DogSC {
+    public class Clip {
+        public double Start, End;
+        public double Speed = 1;
+        public double Length { get { return (End - Start)/Speed; } }
+        public double At(double source) { return (source-Start)/Speed; }
+        public bool Contains(double source) { return source>=Start && source<End; }
+        public Clip() {}
+        public Clip(double a, double b) { Start = a; End = b; }
+    }
+
+    // Same coordinates and field names as RecorderCore/ZoomAnimation.swift.
+    public class Location { public double x, y; }
+    public class Click {
+        public double time;
+        public Location location;
+        public string kind;
+        public string[] modifiers = new string[0];
+        public bool Valid() {
+            return time >= 0 && location != null && location.x >= 0 && location.x <= 1 &&
+                location.y >= 0 && location.y <= 1 && (kind == "leftClick" || kind == "rightClick");
+        }
+    }
+    public class Caption : Clip { public string Text; }
+
+    public class Asset {
+        public string File, Name;
+        public double Origin, Duration;
+        public bool Audio, HasPointer;
+        public static bool Safe(string file) {
+            return file != null && Regex.IsMatch(file,@"^[a-zA-Z0-9_-]+\.(mp4|png|m4a|wav)$");
+        }
+    }
+    public class Layer : Clip {
+        public string Kind, File, Label;
+        public double X=.68, Y=.65, Size=.28, Aspect=1.77778, Volume=1, Offset;
+        public bool Hidden, Mirror;
+        public int Shape;
+        public bool Sound { get { return Kind=="audio"; } }
+        public bool Valid() {
+            return (Kind=="mask" || Kind=="title" || Kind=="spot" || ((Sound || Kind=="video" || Kind=="image") && Asset.Safe(File)))
+                && Start>=0 && End>Start && Offset>=0 && X>=0 && X<=1 && Y>=0 && Y<=1 &&
+                Shape>=0 && Shape<=3 && Size>=.03 && Size<=1 && Aspect>=.01 && Aspect<=100 && Volume>=0 && Volume<=2 && Label!=null;
+        }
+    }
+
+    public class Project {
+        public List<Asset> Assets = new List<Asset>();
+        public List<Layer> Layers = new List<Layer>();
+        public int Shape, Theme;
+        public string Wallpaper;
+        public double Margin, Radius, Volume=1, CaptionSize=4.4, CaptionBottom=6, CaptionOpacity=78;
+        public bool Shadow=true, Bilingual=true, Flip, Pointer, Smooth=true, HideIdle;
+        public double PointerSize=1.25, PointerDelay;
+        public int Feedback=1;
+        public int ExportHeight,ExportRate;
+        public Asset Find(double time) { return Assets.LastOrDefault(a=>a.Origin<=time+.0000001); }
+        public double Local(double source) { var a=Find(source); return source-(a==null?0:a.Origin); }
+        public double Extent(double duration) { return Assets.Count==0 ? duration : Assets.Last().Origin+Assets.Last().Duration; }
+        public bool HasAudio(bool original) { return !Mute && (original || Assets.Any(a=>a.Audio) || Layers.Any(x=>x.Sound && !x.Hidden)); }
+        public Project Clone() { return Json().Deserialize<Project>(Json().Serialize(this)); }
+        public int Version = 2;
+        public int Fps = 30;
+        public double Zoom = 1.6;
+        public bool Follow = true;
+        public bool Mute;
+        public List<Clip> Clips = new List<Clip>();
+        public List<double> Marks = new List<double>();
+        public List<Click> Clicks = new List<Click>();
+        public List<Caption> Captions = new List<Caption>();
+        public double Duration { get { return Clips.Sum(c => c.Length); } }
+
+        public static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength = 32000000 }; }
+        public static Project Load(string data, double duration) {
+            var p = Json().Deserialize<Project>(data);
+            double last = duration;
+            if (p == null || (p.Version != 1 && p.Version != 2) || (p.Fps != 30 && p.Fps != 60) || !(p.Zoom >= 1 && p.Zoom <= 3)
+                || p.Layers==null || p.Layers.Any(x=>x==null || !x.Valid()) || p.Assets==null
+                || !(p.PointerSize>=.25 && p.PointerSize<=4 && p.PointerDelay>=-1 && p.PointerDelay<=1) || p.Feedback<0 || p.Feedback>4
+                || !new[]{0,30,60}.Contains(p.ExportRate) || !new[]{0,1080,1440,2160}.Contains(p.ExportHeight)
+                || (p.Wallpaper!=null && !Asset.Safe(p.Wallpaper)) || p.Theme<0 || p.Theme>4 || p.Shape<0 || p.Shape>5 || !(p.Margin>=0 && p.Margin<=24 && p.Radius>=0 && p.Radius<=20 && p.Volume>=0 && p.Volume<=2)
+                || !(p.CaptionSize>=2 && p.CaptionSize<=10 && p.CaptionBottom>=0 && p.CaptionBottom<=45 && p.CaptionOpacity>=0 && p.CaptionOpacity<=100)
+                || p.Clips == null || p.Clips.Count == 0 || p.Marks == null || p.Clicks == null || p.Captions == null
+                || p.Clicks.Any(x => x == null || !x.Valid()) || p.Captions.Any(x => x == null || x.Text == null || !(x.Start >= 0 && x.End > x.Start)))
+                throw new InvalidDataException("无法读取 Windows 工程。");
+            p.Version=2;
+            foreach(var a in p.Assets) {
+                if (a==null || !Asset.Safe(a.File) || Math.Abs(a.Origin-last)>.00001 || !(a.Duration>0))
+                    throw new InvalidDataException("素材索引无效。");
+                last+=a.Duration;
+            }
+            foreach (var c in p.Clips) {
+                if (c == null || !(c.Start >= 0 && c.End <= last + 0.00001 && c.Speed>=.25 && c.Speed<=4 && c.Length > 0 && p.Find(c.Start)==p.Find(c.End-.00001)))
+                    throw new InvalidDataException("剪辑区间与素材不匹配。");
+
+            }
+            return p;
+        }
+
+        public void Save(string file) {
+            string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temp, Json().Serialize(this), new UTF8Encoding(false));
+            if (File.Exists(file)) File.Replace(temp, file, null);
+            else File.Move(temp, file);
+        }
+
+        public static List<Click> ReadEvents(string file) {
+            var result = new List<Click>();
+            var json = Json();
+            foreach (string line in File.ReadLines(file)) {
+                if (!line.Contains("Click")) continue;
+                var ev = json.Deserialize<Click>(line);
+                if (ev != null && ev.Valid()) result.Add(ev);
+            }
+            return result.OrderBy(e => e.time).ToList();
+        }
+
+        public double Offset(int i) { return Clips.Take(i).Sum(c => c.Length); }
+        public int Index(double t) {
+            for (int i = 0; i < Clips.Count - 1; i++) {
+                if (t < Clips[i].Length - 0.000001) return i;
+                t -= Clips[i].Length;
+            }
+            return Clips.Count - 1;
+        }
+        public double Source(double t) {
+            int i = Index(t);
+            return Clips[i].Start + Math.Max(0, Math.Min(Clips[i].Length, t - Offset(i)))*Clips[i].Speed;
+        }
+        public double Output(double source) {
+            double t = 0;
+            foreach (var c in Clips) {
+                if (source >= c.Start && source < c.End) return t + c.At(source);
+                t += c.Length;
+            }
+            return -1;
+        }
+        public bool Cut(double t, string key) {
+            int i = Index(t);
+            var c = Clips[i];
+            if (key == "D") {
+                if (Clips.Count == 1) return false;
+                Clips.RemoveAt(i);
+                return true;
+            }
+            double at = Math.Round(Source(t) * Fps) / Fps;
+            if (at <= c.Start + 0.00001 || at >= c.End - 0.00001) return false;
+            if (key == "S") Clips.Insert(i + 1, new Clip(at, c.End) {Speed=c.Speed});
+            if (key == "Q") c.Start = at;
+            else c.End = at;
+            return true;
+        }
+
+        public static string Stamp(double t) {
+            return TimeSpan.FromSeconds(Math.Max(0,t)).ToString(@"hh\:mm\:ss\,fff");
+        }
+        // Captions use source time internally so ripple deletes also trim text.
+        public IEnumerable<Caption> MapCaptions(bool toSource, IEnumerable<Caption> input) {
+            double offset = 0;
+            foreach (var clip in Clips) {
+                double start = toSource ? offset : clip.Start;
+                foreach (var item in input) {
+                    double a = Math.Max(item.Start, start), b = Math.Min(item.End, start + (toSource?clip.Length:clip.End-clip.Start));
+                    if (b <= a) continue;
+                    Func<double,double> map = value => toSource ? clip.Start + (value-offset)*clip.Speed : offset+clip.At(value);
+                    yield return new Caption { Start = map(a), End = map(b), Text = item.Text };
+                }
+                offset += clip.Length;
+            }
+        }
+        public string Srt() {
+            int n = 0;
+            var text = new StringBuilder();
+            foreach (var c in MapCaptions(false, Captions.OrderBy(x => x.Start))) {
+                text.AppendLine((++n).ToString()).AppendLine(Stamp(c.Start) + " --> " + Stamp(c.End))
+                    .AppendLine(c.Text).AppendLine();
+            }
+            return text.ToString();
+        }
+        public List<Caption> ParseSrt(string data) {
+            var items = new List<Caption>();
+            foreach (string block in Regex.Split(data.Replace("\r","").Trim(), @"\n[ \t]*\n+")) {
+                var match = Regex.Match(block, @"^(?:\d+\n)?(\d\d:\d\d:\d\d[,.]\d{3})\s+-->\s+(\d\d:\d\d:\d\d[,.]\d{3})[^\n]*\n([\s\S]+)$");
+                if (!match.Success) throw new InvalidDataException("字幕格式错误，请选择 UTF-8 编码的 SRT 文件。");
+                var c = new Caption {Text = match.Groups[3].Value.Trim()};
+                c.Start = TimeSpan.Parse(match.Groups[1].Value.Replace(',','.'),CultureInfo.InvariantCulture).TotalSeconds;
+                c.End = TimeSpan.Parse(match.Groups[2].Value.Replace(',','.'),CultureInfo.InvariantCulture).TotalSeconds;
+                if (c.End > c.Start) items.Add(c);
+            }
+            var result = MapCaptions(true,items).ToList();
+            if (result.Count == 0) throw new InvalidDataException("字幕不在当前时间线范围内。");
+            return result;
+        }
+    }
+}

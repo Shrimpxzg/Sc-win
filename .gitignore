@@ -1,0 +1,4 @@
+Windows/bin/
+Windows/.build/
+*.user
+*.suo
