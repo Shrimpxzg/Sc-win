@@ -6,102 +6,272 @@ using System.Linq;
 using System.Text;
 
 namespace DogSC {
-    // Port of the temporal and spatial grouping in RecorderCore/AutoZoomPlanner.swift.
-    // Evaluate on the retained timeline for both WPF and FFmpeg.
+    // Port of RecorderCore/AutoZoomPlanner.swift + ZoomAnimation easing.
+    // Groups clicks into stable spatial regions, clamps each envelope to the retained clip,
+    // keeps holds alive while the pointer is still active, and samples the same
+    // eased viewport for preview, timeline and FFmpeg export.
     class AutoZoom {
-        class Region {
-            public double Start, End, Limit, X, Y;
-            public bool First, Last;
+        public class Span {
+            public double Start, End, Exit, X, Y;
+            public double EffectEnd { get { return End + Exit; } }
         }
-        readonly List<Region> regions = new List<Region>();
+        List<Span> spans = new List<Span>();
         readonly double scale;
-        const double Transition = 0.7, Hold = 0.9, Gap = 1.4;
-        public AutoZoom(Project p) {
-            scale = p.Zoom;
-            if (!p.Follow || scale <= 1) return;
+        const double TransitionDefault = 0.7, Hold = 0.9, Gap = 1.4, SafeInset = 0.12, Anticipation = 0.18;
+        const double Adjacency = 1.0 / 120.0;
+        double enterDuration = TransitionDefault, exitDuration = TransitionDefault;
+        int easing = 4;
+
+        public IList<Span> Spans { get { return spans; } }
+        public double EnterDuration { get { return enterDuration; } }
+        public double ExitDuration { get { return exitDuration; } }
+        public int Easing { get { return easing; } }
+
+        public AutoZoom(Project p, IEnumerable<double> pointerActivity = null) {
+            scale = Math.Max(1, Math.Min(6, p.Zoom));
+            enterDuration = p.ZoomEnter > .05 ? Math.Min(3, p.ZoomEnter) : TransitionDefault;
+            exitDuration = p.ZoomExit > .05 ? Math.Min(3, p.ZoomExit) : TransitionDefault;
+            easing = p.Easing < 0 || p.Easing > 4 ? 4 : p.Easing;
+            if (!p.Follow || scale <= 1.0001) return;
+            var activity = pointerActivity == null ? null : pointerActivity.Where(t => t >= 0 && !double.IsNaN(t)).OrderBy(t => t).ToArray();
             double offset = 0;
             foreach (var clip in p.Clips) {
-                var clicks = p.Clicks.Where(c => c.time >= clip.Start && c.time < clip.End).OrderBy(c => c.time).ToArray();
-                double shift = offset - clip.Start/clip.Speed, earliest = offset;
-                offset += clip.Length;
-                for (int i = 0; i < clicks.Length;) {
-                    int end = i + 1;
-                    while (end < clicks.Length && clicks[end].time - clicks[end - 1].time <= Gap) end++;
-                    Region prev = null;
-                    while (i < end) {
-                        var first = clicks[i++];
-                        double l = first.location.x, r = l, top = first.location.y, bottom = top;
-                        while (i < end) {
-                            var pt = clicks[i].location;
-                            if (Math.Max(r,pt.x) - Math.Min(l,pt.x) > .5 / scale ||
-                                Math.Max(bottom,pt.y) - Math.Min(top,pt.y) > .7 / scale) break;
-                            l = Math.Min(l,pt.x); r = Math.Max(r,pt.x);
-                            top = Math.Min(top,pt.y); bottom = Math.Max(bottom,pt.y);
-                            i++;
-                        }
-                        var region = new Region {
-                            X = Math.Min(.88, Math.Max(.12, (l+r)/2)),
-                            Y = Math.Min(.88, Math.Max(.12, (top+bottom)/2)),
-                            First = prev == null, Last = i == end, Limit = offset,
-                            Start = prev == null ? Math.Max(earliest,first.time/clip.Speed+shift-Transition*.18)
-                                : Math.Max(prev.Start+.16, first.time/clip.Speed+shift-Transition)
+                double clipStart = offset, clipEnd = offset + clip.Length;
+                offset = clipEnd;
+                var clicks = p.Clicks.Where(c => c.time >= clip.Start - .000001 && c.time < clip.End - .000001)
+                    .Where(c => c.Valid()).OrderBy(c => c.time).Select(c => new ZoomClick {
+                        Time = clipStart + clip.At(c.time), X = c.location.x, Y = c.location.y, SourceTime = c.time
+                    }).ToList();
+                // The last click of a recording is normally the stop button. Remove it only when
+                // it really sits at the tail of the retained clip, so imported click tracks keep
+                // their real final interaction.
+                if (clicks.Count > 0 && clicks[clicks.Count - 1].SourceTime >= clip.End - .65) clicks.RemoveAt(clicks.Count - 1);
+                if (clicks.Count == 0) continue;
+                var clipActivity = activity == null ? null : activity.Where(t => t >= clip.Start && t <= clip.End)
+                    .Select(t => clipStart + clip.At(Math.Min(clip.End, Math.Max(clip.Start, t)))).ToArray();
+
+                var temporal = new List<List<ZoomClick>>();
+                foreach (var click in clicks) {
+                    if (temporal.Count > 0 && click.Time - temporal[temporal.Count - 1].Last().Time <= Gap) temporal[temporal.Count - 1].Add(click);
+                    else temporal.Add(new List<ZoomClick> { click });
+                }
+                var clipSpans = new List<Span>();
+                double earliestNextStart = clipStart;
+                foreach (var group in temporal) {
+                    var focusGroups = SpatialGroups(group, 1.0 / scale * .50, 1.0 / scale * .70);
+                    var starts = new List<double>();
+                    starts.Add(Math.Max(group[0].Time - enterDuration * Anticipation, Math.Max(earliestNextStart, clipStart)));
+                    for (int i = 1; i < focusGroups.Count; i++) {
+                        double minimum = starts[i - 1] + .16;
+                        starts.Add(Math.Max(focusGroups[i][0].Time - enterDuration, minimum));
+                    }
+                    for (int i = 0; i < focusGroups.Count; i++) {
+                        var fg = focusGroups[i];
+                        double start = starts[i];
+                        bool last = i == focusGroups.Count - 1;
+                        double end = last ? Math.Max(group[group.Count - 1].Time + Hold, start + enterDuration)
+                                          : starts[i + 1];
+                        if (!last && end <= start + .01) continue;
+                        double minX = fg.Min(c => c.X), maxX = fg.Max(c => c.X);
+                        double minY = fg.Min(c => c.Y), maxY = fg.Max(c => c.Y);
+                        double focusX = Math.Min(1 - SafeInset, Math.Max(SafeInset, (minX + maxX) / 2));
+                        double focusY = Math.Min(1 - SafeInset, Math.Max(SafeInset, (minY + maxY) / 2));
+                        var span = new Span {
+                            Start = Math.Max(clipStart, start), End = end, Exit = last ? exitDuration : 0, X = focusX, Y = focusY
                         };
-                        if (prev != null) prev.End = region.Start;
-                        region.End = Math.Max(clicks[i-1].time/clip.Speed+shift+Hold, region.Start+Transition);
-                        if (region.Start < offset) regions.Add(region);
-                        prev = region;
-                        earliest = region.End+Transition;
+                        if (span.End > clipEnd) span.End = clipEnd;
+                        if (span.End - span.Start <= .01) continue;
+                        clipSpans.Add(span);
+                    }
+                    earliestNextStart = clipSpans.Count == 0 ? clipStart : clipSpans[clipSpans.Count - 1].EffectEnd;
+                }
+                // Keep the final automatic hold alive while the pointer is still busy, then
+                // leave a short settle before the authored return transition.
+                if (clipActivity != null && clipActivity.Length > 0) {
+                    for (int i = 0; i < clipSpans.Count; i++) {
+                        var span = clipSpans[i];
+                        if (span.Exit <= .001) continue;
+                        var lastClick = clicks.LastOrDefault(c => c.Time <= span.End + .0001);
+                        if (lastClick == null || lastClick.Time < span.Start - .0001) continue;
+                        double nextStart = i + 1 < clipSpans.Count ? clipSpans[i + 1].Start : clipEnd;
+                        double previous = lastClick.Time, activityEnd = lastClick.Time;
+                        foreach (double t in clipActivity) {
+                            if (t <= lastClick.Time) continue;
+                            if (t >= nextStart - .0001) break;
+                            if (t - previous > Gap) break;
+                            previous = t; activityEnd = t;
+                        }
+                        if (activityEnd <= lastClick.Time + .0001) continue;
+                        double extended = Math.Min(Math.Max(span.End, activityEnd + .55), nextStart);
+                        if (extended <= span.End + .0001) continue;
+                        span.End = extended;
+                        span.Exit = Math.Min(span.Exit, Math.Max(0, clipEnd - extended));
                     }
                 }
+                // Clamp the return transition to the retained clip and drop anything outside it.
+                foreach (var span in clipSpans) {
+                    span.Start = Math.Max(clipStart, Math.Min(clipEnd, span.Start));
+                    span.End = Math.Max(span.Start, Math.Min(clipEnd, span.End));
+                    span.Exit = Math.Max(0, Math.Min(span.Exit, Math.Max(0, clipEnd - span.End)));
+                    if (span.End - span.Start > .01) spans.Add(span);
+                }
             }
+            spans = MergeConnected(spans);
         }
 
-        static double Ease(double u) {
-            u = Math.Min(1,Math.Max(0,u));
-            return u*u*(3-2*u);
+        class ZoomClick { public double Time, X, Y, SourceTime; }
+
+        static List<List<ZoomClick>> SpatialGroups(List<ZoomClick> clicks, double maxSpanX, double maxSpanY) {
+            var groups = new List<List<ZoomClick>>();
+            foreach (var click in clicks) {
+                if (groups.Count > 0) {
+                    var last = groups[groups.Count - 1];
+                    double minX = last.Min(c => c.X), maxX = last.Max(c => c.X);
+                    double minY = last.Min(c => c.Y), maxY = last.Max(c => c.Y);
+                    if (Math.Max(maxX, click.X) - Math.Min(minX, click.X) <= maxSpanX &&
+                        Math.Max(maxY, click.Y) - Math.Min(minY, click.Y) <= maxSpanY) {
+                        last.Add(click);
+                        continue;
+                    }
+                }
+                groups.Add(new List<ZoomClick> { click });
+            }
+            return groups;
         }
+
+        static List<Span> MergeConnected(List<Span> input) {
+            var result = new List<Span>();
+            foreach (var span in input.OrderBy(s => s.Start)) {
+                if (result.Count > 0) {
+                    var prev = result[result.Count - 1];
+                    if (prev.Exit <= Adjacency && Math.Abs(prev.End - span.Start) <= Adjacency &&
+                        Math.Abs(prev.X - span.X) < .0005 && Math.Abs(prev.Y - span.Y) < .0005) {
+                        prev.End = Math.Max(prev.End, span.End);
+                        prev.Exit = span.Exit;
+                        continue;
+                    }
+                }
+                result.Add(span);
+            }
+            return result;
+        }
+
+        public static double EasingValue(int preset, double value) {
+            double t = Math.Min(1, Math.Max(0, value));
+            switch (preset) {
+                case 0: return t;
+                case 1: return Bezier(.45, 0, .55, 1, t);
+                case 2: return Bezier(.65, 0, .35, 1, t);
+                case 3: return Bezier(.82, 0, .18, 1, t);
+                default: return Spring(t, 2.4, 210, 42);
+            }
+        }
+        static double Bezier(double x1, double y1, double x2, double y2, double time) {
+            double tx = Math.Min(1, Math.Max(0, time));
+            if (tx <= 0 || tx >= 1) return tx;
+            Func<double, double> px = p => { double q = 1 - p; return 3 * q * q * p * x1 + 3 * q * p * p * x2 + p * p * p; };
+            Func<double, double> py = p => { double q = 1 - p; return 3 * q * q * p * y1 + 3 * q * p * p * y2 + p * p * p; };
+            Func<double, double> dx = p => { double q = 1 - p; return 3 * q * q * x1 + 6 * q * p * (x2 - x1) + 3 * p * p * (1 - x2); };
+            double param = tx;
+            for (int i = 0; i < 7; i++) {
+                double err = px(param) - tx;
+                if (Math.Abs(err) < .00001) return py(param);
+                double d = dx(param);
+                if (Math.Abs(d) < .00001) break;
+                double next = param - err / d;
+                if (next < 0 || next > 1) break;
+                param = next;
+            }
+            double lo = 0, hi = 1; param = tx;
+            for (int i = 0; i < 18; i++) {
+                double x = px(param);
+                if (Math.Abs(x - tx) < .00001) return py(param);
+                if (x < tx) lo = param; else hi = param;
+                param = (lo + hi) / 2;
+            }
+            return py(param);
+        }
+        static double Spring(double value, double mass, double stiffness, double damping) {
+            double t = Math.Min(1, Math.Max(0, value));
+            if (t <= 0 || t >= 1) return t;
+            double m = Math.Max(.01, mass), k = Math.Max(.01, stiffness), c = Math.Max(.01, damping);
+            double omega0 = Math.Sqrt(k / m);
+            double zeta = Math.Min(c / (2 * Math.Sqrt(k * m)), .9999);
+            double omegaD = omega0 * Math.Sqrt(Math.Max(1 - zeta * zeta, double.Epsilon));
+            const double duration = .72;
+            Func<double, double> response = seconds => {
+                double envelope = Math.Exp(-zeta * omega0 * seconds);
+                double oscillation = Math.Cos(omegaD * seconds) + (zeta * omega0 / omegaD) * Math.Sin(omegaD * seconds);
+                return 1 - envelope * oscillation;
+            };
+            return Math.Min(1, Math.Max(0, response(t * duration) / response(duration)));
+        }
+
+        double Sample(double time, out double focusX, out double focusY) {
+            focusX = .5; focusY = .5;
+            Span active = null;
+            int activeIndex = -1;
+            for (int i = 0; i < spans.Count; i++) {
+                var span = spans[i];
+                if (span.Start > time + .000001) break;
+                if (time <= span.EffectEnd + .000001) { active = span; activeIndex = i; }
+            }
+            if (active == null) return 1;
+            double fromScale = 1, fromX = .5, fromY = .5;
+            if (activeIndex > 0) {
+                var prev = spans[activeIndex - 1];
+                if (prev.Exit <= Adjacency && Math.Abs(prev.EffectEnd - active.Start) <= Adjacency) {
+                    fromScale = scale; fromX = prev.X; fromY = prev.Y;
+                }
+            }
+            if (time < active.Start + enterDuration) {
+                double p = EasingValue(easing, (time - active.Start) / Math.Max(.0001, enterDuration));
+                focusX = fromX + (active.X - fromX) * p;
+                focusY = fromY + (active.Y - fromY) * p;
+                return fromScale + (scale - fromScale) * p;
+            }
+            focusX = active.X; focusY = active.Y;
+            if (time <= active.End + .00001) return scale;
+            if (time < active.End + active.Exit) {
+                double p = EasingValue(easing, (time - active.End) / Math.Max(.0001, active.Exit));
+                focusX = active.X + (.5 - active.X) * p;
+                focusY = active.Y + (.5 - active.Y) * p;
+                return scale + (1 - scale) * p;
+            }
+            focusX = .5; focusY = .5;
+            return 1;
+        }
+
         public Rectangle Frame(double time, int width, int height) {
-            int lo = 0, hi = regions.Count;
-            while (lo < hi) {
-                int mid = (lo + hi) / 2;
-                if (regions[mid].Start <= time) lo = mid+1;
-                else hi = mid;
-            }
-            var full = new Rectangle(0,0,width,height);
-            if (lo == 0) return full;
-            var region = regions[lo-1];
-            if (time >= region.Limit || time >= region.End+Transition) return full;
-            double u = Ease((time-region.Start)/Math.Min(Transition,region.End-region.Start));
-            double amount = region.First ? u : 1;
-            if (region.Last && time > region.End) amount = 1-Ease((time-region.End)/Transition);
-            double x = region.X, y = region.Y;
-            if (!region.First) {
-                var from = regions[lo-2];
-                x = from.X + u*(x-from.X); y = from.Y + u*(y-from.Y);
-            }
-            double zoom = 1+(scale-1)*amount;
-            int w = 2*(int)Math.Round(width/zoom/2), h = 2*(int)Math.Round(height/zoom/2);
-            // Ease the centre as well, so the viewport never jumps at the screen edges.
-            double ratio = (1-1/zoom)/(1-1/scale);
-            return new Rectangle(Origin(x,width,w,ratio), Origin(y,height,h,ratio), w,h);
-        }
-        int Origin(double focus, int size, int view, double ratio) {
-            double target = Math.Min(1-1/scale, Math.Max(0,focus-.5/scale));
-            return Math.Min(size-view,2*(int)Math.Round(target*size*ratio/2));
+            var full = new Rectangle(0, 0, width, height);
+            if (spans.Count == 0) return full;
+            double fx, fy;
+            double zoom = Sample(time, out fx, out fy);
+            if (zoom <= 1.0001) return full;
+            zoom = Math.Min(6, zoom);
+            int w = Math.Max(2, Math.Min(width, 2 * (int)Math.Round(width / zoom / 2)));
+            int h = Math.Max(2, Math.Min(height, 2 * (int)Math.Round(height / zoom / 2)));
+            double left = fx * width - w / 2.0, top = fy * height - h / 2.0;
+            left = Math.Min(width - w, Math.Max(0, left));
+            top = Math.Min(height - h, Math.Max(0, top));
+            int x = 2 * (int)Math.Round(left / 2), y = 2 * (int)Math.Round(top / 2);
+            x = Math.Max(0, Math.Min(width - w, x)); y = Math.Max(0, Math.Min(height - h, y));
+            return new Rectangle(x, y, w, h);
         }
 
         // Precompute only changed crop rectangles. The file avoids Windows command length limits.
-        public bool WriteCommands(string file, Project p, int w, int h) {
-            if (regions.Count == 0) return false;
-            var previous = new Rectangle(0,0,w,h);
+        public bool WriteCommands(string file, Project p, int width, int height) {
+            if (spans.Count == 0) return false;
+            var previous = new Rectangle(0, 0, 0, 0);
             bool changed = false;
-            using (var output = new StreamWriter(file,false,new UTF8Encoding(false))) {
-                for (int i = 0; i < p.Duration*p.Fps; i++) {
-                    double t = (double)i/p.Fps;
-                    var frame = Frame(t,w,h);
+            int count = (int)Math.Ceiling(p.Duration * p.Fps);
+            using (var output = new StreamWriter(file, false, new UTF8Encoding(false))) {
+                for (int i = 0; i < count; i++) {
+                    double t = (double)i / p.Fps;
+                    var frame = Frame(t, width, height);
                     if (frame == previous) continue;
                     output.WriteLine("{0} crop w {1},crop h {2},crop x {3},crop y {4};",
-                        Media.Num(Math.Max(0,t-.001)), frame.Width, frame.Height, frame.X, frame.Y);
+                        Media.Num(Math.Max(0, t - .001)), frame.Width, frame.Height, frame.X, frame.Y);
                     previous = frame;
                     changed = true;
                 }

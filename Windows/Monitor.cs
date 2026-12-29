@@ -203,6 +203,47 @@ namespace DogSC {
             Canvas.SetLeft(pill,x+1); Canvas.SetTop(pill,y); timeline.Children.Add(pill);
             return pill;
         }
+        void DrawWave(Canvas canvas,float[] peaks,double audioStart,double audioSpan,double width,double height,string color) {
+            if(peaks==null || peaks.Length==0 || audioSpan<=0 || width<=1 || height<=1) return;
+            var geometry=new StreamGeometry();
+            using(var ctx=geometry.Open()) {
+                double mid=height/2, maxHalf=height/2-1;
+                double step=Math.Max(1.6,width/Math.Max(1,width/1.8));
+                for(double px=0; px<=width; px+=1.8) {
+                    double t=audioStart+px/width*audioSpan;
+                    int idx=(int)(t*WaveformCache.PeaksPerSecond);
+                    if(idx<0 || idx>=peaks.Length) continue;
+                    double half=Math.Max(.6,peaks[idx]*maxHalf);
+                    ctx.BeginFigure(new Point(px,mid-half),false,false);
+                    ctx.LineTo(new Point(px,mid+half),true,false);
+                }
+            }
+            canvas.Children.Add(new System.Windows.Shapes.Path {
+                Data=geometry, Stroke=Ui.Brush(color), StrokeThickness=1.3, StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round,
+                SnapsToDevicePixels=true, IsHitTestVisible=false
+            });
+        }
+        Border AddSoundPill(double x,double y,double width,double height,string text,string background,string foreground,Layer layer,double audioStart,double audioSpan) {
+            if(width<=0.8) return null;
+            string file=Path.Combine(Folder,layer.File);
+            WaveformCache.Ensure(file);
+            var peaks=WaveformCache.Peek(file);
+            var content=new Grid { ClipToBounds=true };
+            var wave=new Canvas { ClipToBounds=true, IsHitTestVisible=false, Margin=new Thickness(4,3,4,3) };
+            if(peaks!=null && peaks.Length>0)
+                DrawWave(wave,peaks,audioStart,audioSpan,Math.Max(1,width-10),Math.Max(1,height-6),layer.Hidden?"#66A0A1A5":"#7A24633F");
+            content.Children.Add(wave);
+            if(!string.IsNullOrEmpty(text)) content.Children.Add(new TextBlock {
+                Text=text, FontSize=10.8, FontWeight=FontWeights.SemiBold, Foreground=Ui.Brush(foreground),
+                Margin=new Thickness(7,0,5,0), VerticalAlignment=VerticalAlignment.Center, TextTrimming=TextTrimming.CharacterEllipsis
+            });
+            var pill=new Border {
+                Width=Math.Max(1,width-2), Height=height, Background=Ui.Brush(background), CornerRadius=new CornerRadius(7), Tag=layer,
+                BorderBrush=Brushes.Transparent, BorderThickness=new Thickness(1.5), ClipToBounds=true, Cursor=Cursors.SizeWE, Child=content
+            };
+            Canvas.SetLeft(pill,x+1); Canvas.SetTop(pill,y); timeline.Children.Add(pill);
+            return pill;
+        }
         void AddHair(double y,double width) {
             var line=new Line { X1=0, X2=width, Y1=y, Y2=y, Stroke=Ui.Brush("#14000000"), StrokeThickness=1, IsHitTestVisible=false };
             timeline.Children.Add(line);
@@ -312,7 +353,11 @@ namespace DogSC {
                     double laneY=(l.Sound?audioTop+(lanes.ContainsKey(l)?lanes[l]:0)*audioH:overlayTop+(lanes.ContainsKey(l)?lanes[l]:0)*overlayH)+ (l.Sound?8:6);
                     double laneH=l.Sound?26:24;
                     string name=l.Sound && l.Hidden?"已静音   "+l.Label:l.Label;
-                    var pill=AddPill(x+c.At(a)*unit,laneY,(b-a)*unit/c.Speed,laneH,name,bg,fg,l);
+                    Border pill;
+                    if(l.Sound) {
+                        double localStart=l.Offset+(a-l.Start);
+                        pill=AddSoundPill(x+c.At(a)*unit,laneY,(b-a)*unit/c.Speed,laneH,name,bg,fg,l,localStart,b-a);
+                    } else pill=AddPill(x+c.At(a)*unit,laneY,(b-a)*unit/c.Speed,laneH,name,bg,fg,l);
                     if(pill!=null && l==selection) pill.BorderBrush=Ui.Brush("#B9812F");
                 }
                 // 标记
@@ -324,17 +369,14 @@ namespace DogSC {
                 }
                 x+=width;
             }
-            // 运镜轨：琥珀色缩放片段 + 斜纹过渡尾
-            var clicks=project.Clicks.Where(c=>project.Output(c.time)>=0).Select(c=>project.Output(c.time)).OrderBy(t=>t).ToList();
-            for(int i=0;i<clicks.Count;) {
-                double startT=Math.Max(0,clicks[i]-.35), last=clicks[i];
-                int j=i+1;
-                while(j<clicks.Count && clicks[j]-clicks[j-1]<=1.4) { last=clicks[j]; j++; }
-                double endT=Math.Min(project.Duration,last+.95);
-                if(endT<=startT) endT=Math.Min(project.Duration,startT+.6);
-                double tailEnd=Math.Min(project.Duration,endT+.7);
+            // 运镜轨：使用与实际预览 / 导出相同的自动运镜规划结果
+            var plan=camera ?? new AutoZoom(project);
+            foreach(var span in plan.Spans) {
+                double startT=Math.Max(0,Math.Min(project.Duration,span.Start));
+                double endT=Math.Max(startT,Math.Min(project.Duration,span.End));
+                double tailEnd=Math.Min(project.Duration,Math.Max(endT,span.EffectEnd));
                 double bx=startT*unit, bw=Math.Max(1,(endT-startT)*unit);
-                bool tail=tailEnd>endT;
+                bool tail=tailEnd>endT+0.02;
                 var body=new Border {
                     Width=Math.Max(1,bw), Height=40, Background=Ui.Brush("#DCCBA7"), ToolTip="点击自动运镜，右击可移除",
                     CornerRadius=new CornerRadius(10,tail?0:10,tail?0:10,10), ClipToBounds=true,
@@ -351,7 +393,6 @@ namespace DogSC {
                     var tailBox=new Border { Width=tw, Height=40, CornerRadius=new CornerRadius(0,10,10,0), ClipToBounds=true, Child=hatch, IsHitTestVisible=true, ToolTip="运镜退出过渡" };
                     Canvas.SetLeft(tailBox,endT*unit); Canvas.SetTop(tailBox,zoomTop+8); timeline.Children.Add(tailBox);
                 }
-                i=j;
             }
             double hue=Math.Max(1,Math.Min(W-1,position*unit));
             head=AddLine(hue,0,total,Ui.Brush("#1D1D1F"),2);

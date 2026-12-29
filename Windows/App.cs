@@ -180,6 +180,7 @@ namespace DogSC {
             Visible("Setup",!editing);
             foreach (var name in new[]{"Save","Export","Editor"}) Visible(name,editing);
             Visible("EditorActions",editing); Visible("SetupActions",!editing);
+            if(!editing && quickWin!=null) { try { CloseExportDialog(); } catch(Exception) { } try { CloseShortcuts(); } catch(Exception) { } }
             Visible("Logo",!editing); Visible("Brand",!editing); Visible("Open",editing); Visible("SaveState",editing);
             Get<TextBlock>("Title").FontSize=editing?15:13;
             Get<TextBlock>("Title").FontWeight=editing?FontWeights.SemiBold:FontWeights.Normal;

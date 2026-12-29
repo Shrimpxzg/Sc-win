@@ -90,7 +90,65 @@ namespace DogSC {
             return Probe(output);
         }
 
+        static HashSet<string> encoders;
+        static readonly object encoderGate = new object();
+        public static bool HasHardwareEncoder(bool hevc) { EnsureEncoders(); return HardwareCandidates(hevc).Count > 0; }
+        static void EnsureEncoders() {
+            if (encoders != null) return;
+            lock (encoderGate) {
+                if (encoders != null) return;
+                var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                try {
+                    var info = Tool("ffmpeg", "-hide_banner -encoders", AppDomain.CurrentDomain.BaseDirectory);
+                    info.RedirectStandardOutput = true;
+                    using (var child = Process.Start(info)) {
+                        var error = child.StandardError.ReadToEndAsync();
+                        string text = child.StandardOutput.ReadToEnd();
+                        child.WaitForExit();
+                        foreach (string line in text.Split('\n')) {
+                            string[] parts = line.Trim().Split(new[]{' ','\t'}, StringSplitOptions.RemoveEmptyEntries);
+                            if (parts.Length >= 2 && parts[0].Length == 6 && parts[0][0] == 'V') set.Add(parts[1]);
+                        }
+                    }
+                } catch (Exception) { }
+                encoders = set;
+            }
+        }
+        public static List<string> HardwareCandidates(bool hevc) {
+            EnsureEncoders();
+            var list = new List<string>();
+            foreach (string name in hevc ? new[]{"hevc_nvenc","hevc_qsv","hevc_amf"} : new[]{"h264_nvenc","h264_qsv","h264_amf"})
+                if (encoders != null && encoders.Contains(name)) list.Add(name);
+            return list;
+        }
+        static string HardwareArgs(bool hevc, string name) {
+            if (name == "h264_nvenc") return "-c:v h264_nvenc -preset p4 -cq 20 -b:v 0 -pix_fmt yuv420p ";
+            if (name == "hevc_nvenc") return "-c:v hevc_nvenc -preset p4 -cq 22 -b:v 0 -tag:v hvc1 -pix_fmt yuv420p ";
+            if (name == "h264_qsv") return "-c:v h264_qsv -global_quality 20 -pix_fmt nv12 ";
+            if (name == "hevc_qsv") return "-c:v hevc_qsv -global_quality 22 -tag:v hvc1 -pix_fmt nv12 ";
+            if (name == "h264_amf") return "-c:v h264_amf -quality speed -qp_i 20 -qp_p 20 -pix_fmt yuv420p ";
+            if (name == "hevc_amf") return "-c:v hevc_amf -quality speed -qp_i 22 -qp_p 22 -tag:v hvc1 -pix_fmt yuv420p ";
+            return null;
+        }
         public void Export(Project p, string destination, bool hevc, bool limitHD, CancellationToken cancel, Action<double> progress) {
+            Export(p,destination,hevc,limitHD,false,cancel,progress);
+        }
+        public void Export(Project p, string destination, bool hevc, bool limitHD, bool hardware, CancellationToken cancel, Action<double> progress) {
+            var candidates = hardware && !destination.EndsWith(".m4a",StringComparison.OrdinalIgnoreCase) ? HardwareCandidates(hevc) : new List<string>();
+            foreach (string encoder in candidates) {
+                cancel.ThrowIfCancellationRequested();
+                try {
+                    ExportWithEncoder(p,destination,hevc,limitHD,encoder,cancel,progress);
+                    return;
+                } catch (OperationCanceledException) { throw; }
+                catch (Exception) {
+                    cancel.ThrowIfCancellationRequested();
+                    // Hardware encoders can be listed but unavailable on this GPU/driver. Fall through to the next candidate or software x264/x265.
+                }
+            }
+            ExportWithEncoder(p,destination,hevc,limitHD,null,cancel,progress);
+        }
+        void ExportWithEncoder(Project p, string destination, bool hevc, bool limitHD, string hardwareEncoder, CancellationToken cancel, Action<double> progress) {
             string dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"DogSC-"+Guid.NewGuid().ToString("N"))).FullName;
             bool audioOnly=destination.EndsWith(".m4a",StringComparison.OrdinalIgnoreCase);
             string part = destination+"."+Guid.NewGuid().ToString("N")+(audioOnly?".tmp.m4a":".tmp.mp4");
@@ -99,8 +157,12 @@ namespace DogSC {
                 var pipeline=new RenderGraph(this,p,dir,limitHD);
                 string args=pipeline.Build(audioOnly);
                 if (!audioOnly) {
-                    args+=hevc ? "-c:v libx265 -x265-params pools=4 -tag:v hvc1 -crf 22 " : "-c:v libx264 -threads 4 -crf 18 ";
-                    args+="-preset veryfast -pix_fmt yuv420p ";
+                    string hw=hardwareEncoder==null?null:HardwareArgs(hevc,hardwareEncoder);
+                    if (hw!=null) args+=hw;
+                    else {
+                        args+=hevc ? "-c:v libx265 -x265-params pools=4 -tag:v hvc1 -crf 22 " : "-c:v libx264 -threads 4 -crf 18 ";
+                        args+="-preset veryfast -pix_fmt yuv420p ";
+                    }
                 }
                 Run(args+"-movflags +faststart "+Q(part),dir,cancel,progress);
                 cancel.ThrowIfCancellationRequested();
@@ -114,7 +176,7 @@ namespace DogSC {
                 else File.Move(part,destination);
             } finally {
                 if (File.Exists(part)) File.Delete(part);
-                Directory.Delete(dir,true);
+                try { Directory.Delete(dir,true); } catch (Exception) { }
             }
         }
     }

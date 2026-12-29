@@ -26,7 +26,7 @@ LICENSE                   原项目与衍生代码的 MIT 许可证
 .\build.ps1 -Test
 ```
 
-需要 Windows 自带的 .NET Framework 4.8 编译器，以及 PATH 中带 libx264 / gdigrab 的 FFmpeg 与 FFprobe。当前最后一次完整回归 29 项全部通过（2026-12-29）。编译产物、FFmpeg 二进制和测试缓存不会提交到仓库。
+需要 Windows 自带的 .NET Framework 4.8 编译器，以及 PATH 中带 libx264 / gdigrab 的 FFmpeg 与 FFprobe。当前最后一次完整回归 36 项全部通过（2026-12-29）。编译产物、FFmpeg 二进制和测试缓存不会提交到仓库。
 
 ## 许可证与致谢
 

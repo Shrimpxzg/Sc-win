@@ -157,7 +157,8 @@ namespace DogSC {
             if (audioOnly) return null;
             string v=video.Count==1?video[0]:Add(string.Concat(video)+"concat=n="+video.Count+":v=1:a=0,fps="+fps);
             string filters="";
-            var camera=new AutoZoom(p);
+            var pointers=new PointerTrack(folder);
+            var camera=new AutoZoom(p,pointers.MoveTimes());
             if (camera.WriteCommands(Path.Combine(work,"zoom.txt"),p,main.Width,main.Height))
                 filters+=",sendcmd=f=zoom.txt,crop="+main.Width+":"+main.Height+":0:0";
             var f=Canvas.Frame;
@@ -167,7 +168,7 @@ namespace DogSC {
                 Canvas.Backdrop(p,path,folder);
                 v=Add(v+"pad="+Canvas.W+":"+Canvas.H+":"+f.X+":"+f.Y+"[base];[base]["+Input(path)+":v]overlay=0:0");
             }
-            if(p.Pointer && new PointerTrack(folder).Write(Path.Combine(work,"cursor.ass"),p,Canvas,main,camera))
+            if(p.Pointer && pointers.Write(Path.Combine(work,"cursor.ass"),p,Canvas,main,camera))
                 v=Add(v+"ass=cursor.ass");
             return v;
         }

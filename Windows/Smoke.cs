@@ -111,6 +111,7 @@ namespace DogSC {
             Seek(2.5); Cut("D"); Seek(1.2); Pump(180);
             project.Mute=false;
             Snapshot("editor.png");
+            ToggleShortcuts(); Pump(100); Snapshot("shortcuts.png"); CloseShortcuts(); Pump(40);
             Export(false); Pump(120); Snapshot("export.png"); CloseExportDialog(); Pump(60);
             win.Width=1366; win.Height=728; Pump(160); win.UpdateLayout(); Snapshot("editor-1366.png"); win.Width=1380; win.Height=875; Pump(120);
             Assert(Save(),"save project");
@@ -118,10 +119,35 @@ namespace DogSC {
             Assert(reopened.Clicks.Count==2 && reopened.Srt().Contains("00:00:02,400"),"reopen and retime bilingual SRT");
             var plan=new AutoZoom(reopened);
             Assert(plan.Frame(1.2,640,360).Width==400 && plan.Frame(2.1,640,360).Width==640,"1.6x zoom and cut boundary");
+            Assert(Math.Abs(AutoZoom.EasingValue(0,.5)-.5)<.001 && AutoZoom.EasingValue(4,.5)>.45 && AutoZoom.EasingValue(4,1)==1,"zoom easing presets");
+            var spatial=new Project{Zoom=1.6,Follow=true};
+            spatial.Clips.Add(new Clip(0,5));
+            spatial.Clicks.Add(new Click{time=.5,kind="leftClick",location=new Location{x=.4,y=.4}});
+            spatial.Clicks.Add(new Click{time=.8,kind="leftClick",location=new Location{x=.45,y=.42}});
+            spatial.Clicks.Add(new Click{time=1.2,kind="leftClick",location=new Location{x=.88,y=.8}});
+            var spatialPlan=new AutoZoom(spatial);
+            Assert(spatialPlan.Spans.Count==2 && spatialPlan.Spans[0].Exit==0 && spatialPlan.Spans[1].Exit>0 && Math.Abs(spatialPlan.Spans[0].X-.425)<.001,
+                "auto zoom spatial focus grouping and transition chain");
+            spatial.Clips.Clear(); spatial.Clips.Add(new Clip(0,6));
+            spatial.Clicks.Clear(); spatial.Clicks.Add(new Click{time=.5,kind="leftClick",location=new Location{x=.5,y=.5}});
+            var idle=new AutoZoom(spatial);
+            var active=new AutoZoom(spatial,new[]{.8,1.25,1.7});
+            Assert(idle.Spans[0].End<1.6 && active.Spans[0].End>2.1 && active.Frame(1.8,640,360).Width<640,
+                "auto zoom holds through continuous pointer activity");
+            spatial.ZoomEnter=.3; spatial.ZoomExit=.3;
+            var shortTransition=new AutoZoom(spatial);
+            Assert(Math.Abs(shortTransition.Spans[0].Start-(.5-.3*.18))<.001 && Math.Abs(shortTransition.Spans[0].Exit-.3)<.001,
+                "auto zoom enter and exit durations");
             string dest=Path.Combine(dir,"成片.mp4");
             video.Export(reopened,dest,false,false,CancellationToken.None,null);
             var result=Media.Probe(dest);
             Assert(result.Audio && Math.Abs(result.Duration-4)<.05 && result.Width==640,"H.264 export with audio, zoom, captions and cuts");
+            Assert(Media.HardwareCandidates(false)!=null,"hardware encoder probe");
+            string hardwarePath=Path.Combine(dir,"hw.mp4");
+            video.Export(reopened,hardwarePath,false,false,true,CancellationToken.None,null);
+            Assert(Math.Abs(Media.Probe(hardwarePath).Duration-4)<.05,"hardware encoding option with software fallback");
+            var wave=WaveformCache.PeaksDirect(Path.Combine(mixed,"mic.m4a"));
+            Assert(wave.Length>30 && wave.Max()>0.2,"real audio waveform peaks");
             Media.Run("-ss 1.2 -i 成片.mp4 -frames:v 1 "+Media.Q(TestFile("export-"+Path.GetFileName(dir)+".png")),dir);
             reopened.Clips.Clear();
             reopened.Clips.Add(new Clip(8.0/30,32.0/30));

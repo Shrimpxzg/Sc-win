@@ -23,7 +23,8 @@ namespace DogSC {
         Line head;
         readonly List<string> history = new List<string>();
         readonly Stack<string> redo=new Stack<string>();
-        bool playing, syncing, dirty;
+        bool playing, syncing, dirty, shortcutOpen;
+        double[] activityTimes;
         double position;
         int active;
         string EditPath { get { return Path.Combine(Path.GetDirectoryName(media.PathName),"edit.dogscwin"); } }
@@ -33,6 +34,11 @@ namespace DogSC {
             player.MediaFailed += (s,e) => Status("系统播放器无法预览这段视频。请检查 Windows 媒体功能。");
             player.MediaEnded += (s,e) => { if (playing) Advance(); };
             Get<Grid>("Viewport").SizeChanged += (s,e) => Preview();
+            WaveformCache.Ready += () => {
+                try {
+                    win.Dispatcher.BeginInvoke(new Action(() => { if(project!=null) DrawTimeline(); }));
+                } catch(Exception) {}
+            };
             timeline.SizeChanged += (s,e) => DrawTimeline();
             var screen=Get<Grid>("Screen");
             screen.MouseLeftButtonDown += (s,e) => {
@@ -77,10 +83,61 @@ namespace DogSC {
             Clicked("Mark",ToggleMark); Clicked("Save",()=>Save()); Clicked("Export",Export);
             Clicked("ImportSrt",ImportSrt); Clicked("SaveSrt",SaveSrt);
             Clicked("ExCancel",CloseExportDialog); Clicked("ExConfirm",ConfirmExport); Clicked("ExBrowse",BrowseExport);
+            Clicked("Shortcut",()=>ToggleShortcuts()); Clicked("ShortcutClose",CloseShortcuts);
+            Get<Border>("ShortcutDialog").MouseLeftButtonDown += (s,e) => { if(e.OriginalSource==s) CloseShortcuts(); };
+            var list=Get<Grid>("ShortcutList");
+            var groups=new[]{
+                new[]{
+                    new[]{"空格","播放 / 暂停"}, new[]{"S","在播放头分割当前片段"}, new[]{"Q / W","裁掉开头 / 结尾到播放头"},
+                    new[]{"D / Delete","删除当前片段"}, new[]{"← / →","逐帧移动"}, new[]{"↑ / ↓","上一段 / 下一段"},
+                    new[]{"M","添加 / 移除标记"}, new[]{"F","时间轴缩放复位"}, new[]{"双击预览","添加手动运镜焦点"},
+                    new[]{"右击运镜块","移除对应焦点"}, new[]{"Esc","取消拖动 / 退出专注预览"}
+                },
+                new[]{
+                    new[]{"Ctrl + Z","撤销"}, new[]{"Ctrl + Y","重做"}, new[]{"Ctrl + D","复制片段"},
+                    new[]{"Ctrl + C / V","复制 / 粘贴片段"}, new[]{"Ctrl + S","保存工程"}, new[]{"Ctrl + E","导出成片"},
+                    new[]{"Alt + X","导出当前片段"}, new[]{"Ctrl + O","打开工程或视频"}, new[]{"Ctrl + K","打开剪辑助手"},
+                    new[]{"Ctrl + Alt + R","停止录制"}, new[]{"Ctrl + Alt + M","录制中标记"}
+                }
+            };
+            for(int column=0;column<2;column++) {
+                var stack=new StackPanel { Margin=new Thickness(column==0?0:14,0,column==0?14:0,0) };
+                foreach(var pair in groups[column]) {
+                    var row=new DockPanel { Margin=new Thickness(0,0,0,8) };
+                    var key=new Border { Background=Ui.Brush("#F6F6F4"), CornerRadius=new CornerRadius(7), Padding=new Thickness(8,3,8,3), MinWidth=84, HorizontalAlignment=HorizontalAlignment.Left };
+                    key.Child=new TextBlock { Text=pair[0], FontSize=11.5, FontWeight=FontWeights.SemiBold, Foreground=Ui.Brush("#1D1D1F"), HorizontalAlignment=HorizontalAlignment.Center };
+                    DockPanel.SetDock(key,Dock.Left); row.Children.Add(key);
+                    row.Children.Add(new TextBlock { Text=pair[1], FontSize=12, Foreground=Ui.Brush("#55565B"), Margin=new Thickness(10,0,0,0), VerticalAlignment=VerticalAlignment.Center, TextWrapping=TextWrapping.Wrap });
+                    stack.Children.Add(row);
+                }
+                Grid.SetColumn(stack,column);
+                list.Children.Add(stack);
+            }
             for(int i=0;i<3;i++) { int n=i; Clicked("ExCodec"+n,()=>SetCodec(n)); Clicked("ExRate"+n,()=>{ exRate=n; UpdateExportChips(); }); }
             for(int i=0;i<4;i++) { int n=i; Clicked("ExSize"+n,()=>{ exSize=n; UpdateExportChips(); }); }
             Get<CheckBox>("ExSegment").Click += (s,e) => { exSegment=Checked("ExSegment"); };
+            Get<CheckBox>("ExHardware").Click += (s,e) => { exHardware=Checked("ExHardware"); };
             Get<CheckBox>("Follow").Click += (s,e) => { Remember(); project.Follow=Checked("Follow"); Update(); };
+            var easing=Get<ComboBox>("Easing");
+            easing.ItemsSource=new[]{"线性","二次方缓动","三次方缓动","五次平滑","弹簧"};
+            easing.SelectedIndex=4;
+            easing.SelectionChanged += (s,e) => {
+                if(syncing || project==null || easing.SelectedIndex<0) return;
+                Remember(); project.Easing=easing.SelectedIndex; Update();
+            };
+            Action<string,Action<double>> bindTime=(name,set)=>{
+                var slider=Get<Slider>(name);
+                bool begun=false;
+                slider.PreviewMouseLeftButtonDown += (s,e) => begun=false;
+                slider.ValueChanged += (s,e) => {
+                    if(syncing || project==null) return;
+                    if(!begun) { Remember(); begun=true; }
+                    set(e.NewValue); Update();
+                };
+                slider.LostMouseCapture += (s,e) => { begun=false; };
+            };
+            bindTime("EnterTime",v=>project.ZoomEnter=v);
+            bindTime("ExitTime",v=>project.ZoomExit=v);
             Get<Slider>("Zoom").ValueChanged += (s,e) => {
                 if (!syncing && project!=null) { Remember(); project.Zoom=e.NewValue; Update(); }
             };
@@ -88,6 +145,8 @@ namespace DogSC {
                 if (project==null || busy) return;
                 if(voice!=null) { if(e.Key==Key.Space || e.Key==Key.Escape) StopVoice(); e.Handled=true; return; }
                 if (Keyboard.FocusedElement is TextBox) return;
+                if(shortcutOpen) { if(e.Key==Key.Escape || e.Key==Key.F1) { CloseShortcuts(); e.Handled=true; } return; }
+                if(e.Key==Key.F1) { ToggleShortcuts(); e.Handled=true; return; }
                 if(e.Key==Key.Escape && dragItem!=null) {FinishTrack(true); timeline.ReleaseMouseCapture(); e.Handled=true; return;}
                 if (e.Key==Key.Escape && focused) { FocusView(); e.Handled=true; return; }
                 if (exportDialog && e.Key==Key.Escape) { CloseExportDialog(); e.Handled=true; return; }
@@ -131,6 +190,7 @@ namespace DogSC {
             Visible("Library",true); dirty=false; position=0; active=0;
             Text("Title",new DirectoryInfo(Path.GetDirectoryName(media.PathName)).Name);
             pointers=new PointerTrack(Folder);
+            activityTimes=pointers.MoveTimes();
             Layout(true); LoadFilmstrip();
             player.Source = new Uri(media.PathName);
             player.Play(); player.Pause();
@@ -139,11 +199,16 @@ namespace DogSC {
         }
         void Update() {
             syncing=true;
-            camera=new AutoZoom(project);
+            camera=new AutoZoom(project,activityTimes);
             Get<CheckBox>("Follow").IsChecked=project.Follow;
             player.IsMuted=project.Mute;
             Get<Slider>("Zoom").Value=project.Zoom;
             Get<Slider>("Zoom").IsEnabled=project.Follow;
+            Get<ComboBox>("Easing").SelectedIndex=project.Easing;
+            Get<Slider>("EnterTime").Value=project.ZoomEnter;
+            Get<Slider>("ExitTime").Value=project.ZoomExit;
+            Text("EnterValue",project.ZoomEnter.ToString("0.00")+" s");
+            Text("ExitValue",project.ZoomExit.ToString("0.00")+" s");
             Text("Factor",project.Zoom.ToString("0.0")+" ×");
             Text("ClickCount","保留 "+project.Clicks.Count(x=>project.Output(x.time)>=0)+" 次点击  ·  "+project.Clips.Count+" 个片段");
             Text("SubInfo",project.Captions.Count==0 ? "导入的字幕会烧录到成片" : "已添加 "+project.Captions.Count+" 条字幕");
@@ -286,7 +351,7 @@ namespace DogSC {
             ShowExportDialog();
         }
         int exCodec, exSize, exRate;
-        bool exSegment, exportDialog;
+        bool exSegment, exHardware, exportDialog;
         void ShowExportDialog() {
             exportDialog=true;
             var check=Get<CheckBox>("ExSegment");
@@ -302,6 +367,15 @@ namespace DogSC {
         }
         void CloseExportDialog() {
             exportDialog=false; Visible("ExportDialog",false);
+        }
+        void ToggleShortcuts() {
+            if(project==null) return;
+            shortcutOpen=!shortcutOpen;
+            if(shortcutOpen) { CloseExportDialog(); }
+            Visible("ShortcutDialog",shortcutOpen);
+        }
+        void CloseShortcuts() {
+            shortcutOpen=false; Visible("ShortcutDialog",false);
         }
         void SetCodec(int codec) {
             if(codec==exCodec) return;
@@ -321,6 +395,7 @@ namespace DogSC {
             bool video=exCodec!=2;
             for(int i=0;i<4;i++) Get<Button>("ExSize"+i).IsEnabled=video;
             for(int i=0;i<3;i++) Get<Button>("ExRate"+i).IsEnabled=video;
+            Get<CheckBox>("ExHardware").IsEnabled=video;
         }
         void BrowseExport() {
             bool sound=exCodec==2;
@@ -362,7 +437,8 @@ namespace DogSC {
                     Get<ProgressBar>("Progress").Value=pct;
                     Text("Message","正在导出   "+pct.ToString("0")+"%");
                 });
-                await Task.Run(()=>media.Export(exportProject,path,hevc,false,export.Token,((IProgress<double>)progress).Report));
+                bool hardware=exHardware && !sound;
+                await Task.Run(()=>media.Export(exportProject,path,hevc,false,hardware,export.Token,((IProgress<double>)progress).Report));
                 Status("导出完成  "+path);
             } catch (OperationCanceledException) { Status("已取消导出。"); }
             catch (Exception e) { Error(e); }

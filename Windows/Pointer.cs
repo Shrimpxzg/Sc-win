@@ -13,6 +13,7 @@ namespace DogSC {
     class PointerTrack {
         readonly List<PointerSample> data;
         public bool Available {get{return data.Count!=0;}}
+        public double[] MoveTimes() { return data.Where(s=>s.kind=="move").Select(s=>s.time).ToArray(); }
         public PointerTrack(string folder) { data=Read(folder); }
         static List<PointerSample> Read(string folder) {
             string file=Path.Combine(folder,"cursor.jsonl");
