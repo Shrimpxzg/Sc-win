@@ -2,3 +2,7 @@ Windows/bin/
 Windows/.build/
 *.user
 *.suo
+
+# 社区版参考副本中超 GitHub 单文件 100MB 限制的文件（原件保留在 D:/安装包/dogsc）
+社区版/win/DogSC-win32-x64.zip
+社区版/win/DogSC-win32-x64/DogSC-win32-x64/DogSC.exe
