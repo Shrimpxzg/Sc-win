@@ -64,6 +64,11 @@ namespace DogSC {
         public string Wallpaper;
         public double Margin, Radius, Volume=1, CaptionSize=4.4, CaptionBottom=6, CaptionOpacity=78;
         public double Vignette;
+        public double CropX, CropY, CropW = 1, CropH = 1;
+        public int CropW_Pixels(int width) { return Math.Max(2, Math.Min(width, 2 * (int)Math.Round(width * CropW / 2))); }
+        public int CropH_Pixels(int height) { return Math.Max(2, Math.Min(height, 2 * (int)Math.Round(height * CropH / 2))); }
+        public int CropX_Pixels(int width, int cropWidth) { return Math.Max(0, Math.Min(width - cropWidth, 2 * (int)Math.Round(width * CropX / 2))); }
+        public int CropY_Pixels(int height, int cropHeight) { return Math.Max(0, Math.Min(height - cropHeight, 2 * (int)Math.Round(height * CropY / 2))); }
         public bool Shadow=true, Bilingual=true, Flip, Pointer, Smooth=true, HideIdle;
         public double PointerSize=1.25, PointerDelay;
         public int Feedback=1;
@@ -94,6 +99,13 @@ namespace DogSC {
                 if (p.ZoomExit <= 0) p.ZoomExit = .7;
                 if (p.Easing < 0 || p.Easing > 4) p.Easing = 4;
                 if (p.Vignette < 0 || p.Vignette > 100) p.Vignette = 0;
+                if (p.CropW <= 0 || p.CropH <= 0) { p.CropX = 0; p.CropY = 0; p.CropW = 1; p.CropH = 1; }
+                p.CropX = Math.Max(0, Math.Min(.95, p.CropX));
+                p.CropY = Math.Max(0, Math.Min(.95, p.CropY));
+                p.CropW = Math.Max(.05, Math.Min(1, p.CropW));
+                p.CropH = Math.Max(.05, Math.Min(1, p.CropH));
+                if (p.CropX + p.CropW > 1) p.CropW = 1 - p.CropX;
+                if (p.CropY + p.CropH > 1) p.CropH = 1 - p.CropY;
                 if (p.Layers != null) foreach (var layer in p.Layers) {
                     if (layer == null) continue;
                     if (layer.TitleSize <= 0) layer.TitleSize = 100;
@@ -106,6 +118,7 @@ namespace DogSC {
                 || !(p.PointerSize>=.25 && p.PointerSize<=4 && p.PointerDelay>=-1 && p.PointerDelay<=1) || p.Feedback<0 || p.Feedback>4
                 || p.Easing<0 || p.Easing>4 || !(p.ZoomEnter>=.05 && p.ZoomEnter<=3) || !(p.ZoomExit>=.05 && p.ZoomExit<=3)
                 || !(p.Vignette>=0 && p.Vignette<=100)
+                || !(p.CropX>=0 && p.CropY>=0 && p.CropW>=.05 && p.CropH>=.05 && p.CropW<=1 && p.CropH<=1 && p.CropX+p.CropW<=1.00001 && p.CropY+p.CropH<=1.00001)
                 || !new[]{0,30,60}.Contains(p.ExportRate) || !new[]{0,1080,1440,2160}.Contains(p.ExportHeight)
                 || (p.Wallpaper!=null && !Asset.Safe(p.Wallpaper)) || p.Theme<0 || p.Theme>4 || p.Shape<0 || p.Shape>5 || !(p.Margin>=0 && p.Margin<=24 && p.Radius>=0 && p.Radius<=20 && p.Volume>=0 && p.Volume<=2)
                 || !(p.CaptionSize>=2 && p.CaptionSize<=10 && p.CaptionBottom>=0 && p.CaptionBottom<=45 && p.CaptionOpacity>=0 && p.CaptionOpacity<=100)

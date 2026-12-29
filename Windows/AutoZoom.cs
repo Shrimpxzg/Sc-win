@@ -39,8 +39,12 @@ namespace DogSC {
                 double clipStart = offset, clipEnd = offset + clip.Length;
                 offset = clipEnd;
                 var clicks = p.Clicks.Where(c => c.time >= clip.Start - .000001 && c.time < clip.End - .000001)
-                    .Where(c => c.Valid()).OrderBy(c => c.time).Select(c => new ZoomClick {
-                        Time = clipStart + clip.At(c.time), X = c.location.x, Y = c.location.y, SourceTime = c.time
+                    .Where(c => c.Valid()).Select(c => {
+                        double localX=(c.location.x-p.CropX)/p.CropW, localY=(c.location.y-p.CropY)/p.CropH;
+                        return new { Click = c, LocalX = Math.Min(1,Math.Max(0,localX)), LocalY = Math.Min(1,Math.Max(0,localY)),
+                            Inside = localX >= -.001 && localX <= 1.001 && localY >= -.001 && localY <= 1.001 };
+                    }).Where(x => x.Inside).OrderBy(x => x.Click.time).Select(x => new ZoomClick {
+                        Time = clipStart + clip.At(x.Click.time), X = x.LocalX, Y = x.LocalY, SourceTime = x.Click.time
                     }).ToList();
                 // The last click of a recording is normally the stop button. Remove it only when
                 // it really sits at the tail of the retained clip, so imported click tracks keep

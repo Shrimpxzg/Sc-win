@@ -30,6 +30,7 @@ namespace DogSC {
                 Clicked("Ratio"+shape,()=>ChangeShape(shape));
             }
             Clicked("Collapse",()=>Visible("Library",false));
+            BindCrop();
             Clicked("Prev",()=>{ Pause(); Seek(position-1.0/project.Fps); });
             Clicked("Next",()=>{ Pause(); Seek(position+1.0/project.Fps); });
             Clicked("Guide",()=>Visible("Guides",!Get<UniformGrid>("Guides").IsVisible));
@@ -202,6 +203,10 @@ namespace DogSC {
                 }
             } else if(tab==4) {
                 Choice(list,"画布比例",new[]{"适应素材","16 ∶ 9   横屏","9 ∶ 16   竖屏","1 ∶ 1   方形","4 ∶ 3","2.39 ∶ 1"},project.Shape,i=>project.Shape=i);
+                Label(list,"取景",true);
+                ActionRow(list,cropMode?"正在裁剪取景…":"裁剪画面",()=>{ if(!cropMode) BeginCrop(); },cropMode);
+                if(project.CropW<.999 || project.CropH<.999 || project.CropX>.001 || project.CropY>.001)
+                    ActionRow(list,"恢复完整画面",()=>{ if(cropMode) CancelCrop(); Remember(); project.CropX=project.CropY=0; project.CropW=project.CropH=1; Update(); });
                 Label(list,"场景背景",true);
                 string[] names={"深海","暮光","松石","暖阳","素白"};
                 for(int j=0;j<names.Length;j++) {

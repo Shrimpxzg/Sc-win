@@ -111,6 +111,7 @@ namespace DogSC {
             Seek(2.5); Cut("D"); Seek(1.2); Pump(180);
             project.Mute=false;
             Snapshot("editor.png");
+            BeginCrop(); Pump(160); Snapshot("crop.png"); CancelCrop(); Pump(60);
             ToggleShortcuts(); Pump(100); Snapshot("shortcuts.png"); CloseShortcuts(); Pump(40);
             Export(false); Pump(120); Snapshot("export.png"); CloseExportDialog(); Pump(60);
             win.Width=1366; win.Height=728; Pump(160); win.UpdateLayout(); Snapshot("editor-1366.png"); win.Width=1380; win.Height=875; Pump(120);
@@ -120,6 +121,12 @@ namespace DogSC {
             var plan=new AutoZoom(reopened);
             Assert(plan.Frame(1.2,640,360).Width==400 && plan.Frame(2.1,640,360).Width==640,"1.6x zoom and cut boundary");
             Assert(Math.Abs(AutoZoom.EasingValue(0,.5)-.5)<.001 && AutoZoom.EasingValue(4,.5)>.45 && AutoZoom.EasingValue(4,1)==1,"zoom easing presets");
+            var cropPlan=new Project{Zoom=1.6,Follow=true,CropX=.25,CropW=.5};
+            cropPlan.Clips.Add(new Clip(0,2));
+            cropPlan.Clicks.Add(new Click{time=.5,kind="leftClick",location=new Location{x=.35,y=.5}});
+            cropPlan.Clicks.Add(new Click{time=.8,kind="leftClick",location=new Location{x=.05,y=.5}});
+            var croppedZoom=new AutoZoom(cropPlan);
+            Assert(croppedZoom.Spans.Count==1 && Math.Abs(croppedZoom.Spans[0].X-.2)<.001,"crop-aware auto zoom focus and outside-click filtering");
             var spatial=new Project{Zoom=1.6,Follow=true};
             spatial.Clips.Add(new Clip(0,5));
             spatial.Clicks.Add(new Click{time=.5,kind="leftClick",location=new Location{x=.4,y=.4}});
@@ -146,6 +153,12 @@ namespace DogSC {
             string hardwarePath=Path.Combine(dir,"hw.mp4");
             video.Export(reopened,hardwarePath,false,false,true,CancellationToken.None,null);
             Assert(Math.Abs(Media.Probe(hardwarePath).Duration-4)<.05,"hardware encoding option with software fallback");
+            var cropProject=new Project{Fps=30,CropX=.25,CropY=0,CropW=.5,CropH=1,Shape=0};
+            cropProject.Clips.Add(new Clip(0,video.Duration));
+            string cropPath=Path.Combine(dir,"crop.mp4");
+            video.Export(cropProject,cropPath,false,false,CancellationToken.None,null);
+            var cropProbe=Media.Probe(cropPath);
+            Assert(cropProbe.Width==320 && cropProbe.Height==360 && Math.Abs(cropProbe.Duration-video.Duration)<.1,"cropped source export dimensions and duration");
             var wave=WaveformCache.PeaksDirect(Path.Combine(mixed,"mic.m4a"));
             Assert(wave.Length>30 && wave.Max()>0.2,"real audio waveform peaks");
             Media.Run("-ss 1.2 -i 成片.mp4 -frames:v 1 "+Media.Q(TestFile("export-"+Path.GetFileName(dir)+".png")),dir);

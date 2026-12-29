@@ -18,16 +18,16 @@ namespace DogSC {
             new[]{"#FFF2D8","#D68B66"}, new[]{"#FFFFFF","#E5E8EF"}
         };
         public Composition(Project p,Media m,bool hd) {
-            double ratio = new[]{m.Width/(double)m.Height,16.0/9,9.0/16,1,4.0/3,2.39}[p.Shape];
-            double w=m.Width,h=m.Height;
+            double w=p.CropW_Pixels(m.Width),h=p.CropH_Pixels(m.Height);
+            double ratio = new[]{w/h,16.0/9,9.0/16,1,4.0/3,2.39}[p.Shape];
             if (p.Shape!=0) {
                 double side=Math.Max(w,h);
                 w=ratio>=1?side:side*ratio; h=w/ratio;
             }
             double limit=p.ExportHeight>0?Math.Min((p.ExportHeight*16.0/9)/Math.Max(w,h),p.ExportHeight/Math.Min(w,h)):hd ? Math.Min(1,Math.Min(1920/w,1080/h)) : 1;
             W=Even(w*limit); H=Even(h*limit);
-            double fit=Math.Min(W/(double)m.Width,H/(double)m.Height)*(1-p.Margin/50);
-            int fw=Even(m.Width*fit), fh=Even(m.Height*fit);
+            double fit=Math.Min(W/w,H/h)*(1-p.Margin/50);
+            int fw=Even(w*fit), fh=Even(h*fit);
             Frame=new Rectangle((W-fw)/4*2,(H-fh)/4*2,fw,fh);
             Radius=Math.Min(fw,fh)*p.Radius/100;
         }
@@ -157,10 +157,14 @@ namespace DogSC {
             if (audioOnly) return null;
             string v=video.Count==1?video[0]:Add(string.Concat(video)+"concat=n="+video.Count+":v=1:a=0,fps="+fps);
             string filters="";
+            int cropW=p.CropW_Pixels(main.Width),cropH=p.CropH_Pixels(main.Height);
+            int cropX=p.CropX_Pixels(main.Width,cropW),cropY=p.CropY_Pixels(main.Height,cropH);
+            if(cropW!=main.Width || cropH!=main.Height || cropX!=0 || cropY!=0)
+                filters+=",crop="+cropW+":"+cropH+":"+cropX+":"+cropY;
             var pointers=new PointerTrack(folder);
             var camera=new AutoZoom(p,pointers.MoveTimes());
-            if (camera.WriteCommands(Path.Combine(work,"zoom.txt"),p,main.Width,main.Height))
-                filters+=",sendcmd=f=zoom.txt,crop="+main.Width+":"+main.Height+":0:0";
+            if (camera.WriteCommands(Path.Combine(work,"zoom.txt"),p,cropW,cropH))
+                filters+=",sendcmd=f=zoom.txt,crop="+cropW+":"+cropH+":0:0";
             var f=Canvas.Frame;
             v=Add(v+"null"+filters+",scale="+f.Width+":"+f.Height+":flags=bicubic,setsar=1"+(p.Flip?",hflip":"")+VignetteFilter(p));
             if (f.Width!=Canvas.W || f.Height!=Canvas.H || Canvas.Radius>0) {

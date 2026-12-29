@@ -54,7 +54,9 @@ namespace DogSC {
                 double u=(time-last.time)/Math.Max(.000001,data[lo].time-last.time);
                 u=u*u*(3-2*u);x+=(data[lo].x-x)*u;y+=(data[lo].y-y)*u;
             }
-            x=(x*m.Width-crop.Left)/crop.Width;y=(y*m.Height-crop.Top)/crop.Height;
+            int cw=p.CropW_Pixels(m.Width),ch=p.CropH_Pixels(m.Height);
+            int cx=p.CropX_Pixels(m.Width,cw),cy=p.CropY_Pixels(m.Height,ch);
+            x=(x*m.Width-cx-crop.Left)/crop.Width;y=(y*m.Height-cy-crop.Top)/crop.Height;
             if(x<0 || y<0 || x>1 || y>1)return null;
             var r=scene.Frame;
             double size=Math.Max(10,Math.Min(scene.W,scene.H)*.033*p.PointerSize);
@@ -79,7 +81,7 @@ namespace DogSC {
                 string previous=null; double begin=0;
                 for(int i=0;i<=Math.Ceiling(p.Duration*p.Fps);i++) {
                     double t=i/(double)p.Fps;
-                    var pos=t>=p.Duration?null:At(p,scene,m,camera.Frame(t,m.Width,m.Height),t);
+                    var pos=t>=p.Duration?null:At(p,scene,m,camera.Frame(t,p.CropW_Pixels(m.Width),p.CropH_Pixels(m.Height)),t);
                     string arrow=null;
                     if(pos!=null) {
                         drawn=true;

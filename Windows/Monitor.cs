@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
@@ -62,6 +63,9 @@ namespace DogSC {
         }
         void Preview() {
             if(project==null || camera==null || active>=project.Clips.Count) return;
+            if(cropMode) { PreviewCrop(); return; }
+            Get<Canvas>("Overlays").Visibility=Visibility.Visible;
+            Get<Canvas>("PointerPlane").Visibility=Visibility.Visible;
             var comp=new Composition(project,media,false);
             var view=Get<Grid>("Viewport"); var stage=Get<Grid>("Stage"); var screen=Get<Grid>("Screen");
             var matte=Get<Border>("Matte");
@@ -104,10 +108,13 @@ namespace DogSC {
                 } else { vignette.Background=null; vignette.Visibility=Visibility.Collapsed; }
                 lastVignette=project.Vignette;
             }
-            var crop=camera.Frame(position,media.Width,media.Height);
-            double sx=media.Width/(double)crop.Width,sy=media.Height/(double)crop.Height;
-            double tx=crop.Left*screen.Width/crop.Width;
-            player.RenderTransform=new MatrixTransform(project.Flip?-sx:sx,0,0,sy,project.Flip?screen.Width+tx:-tx,-crop.Top*screen.Height/crop.Height);
+            int cropW=project.CropW_Pixels(media.Width),cropH=project.CropH_Pixels(media.Height);
+            int cropBaseX=project.CropX_Pixels(media.Width,cropW),cropBaseY=project.CropY_Pixels(media.Height,cropH);
+            var crop=camera.Frame(position,cropW,cropH);
+            double left=cropBaseX+crop.Left,top=cropBaseY+crop.Top,fw=crop.Width,fh=crop.Height;
+            double sx=media.Width/fw,sy=media.Height/fh;
+            double tx=left*screen.Width/fw,ty=top*screen.Height/fh;
+            player.RenderTransform=new MatrixTransform(project.Flip?-sx:sx,0,0,sy,project.Flip?screen.Width+tx:-tx,-ty);
             var pointer=pointers==null?null:pointers.At(project,comp,media,crop,position);
             Visible("Arrow",pointer!=null);Visible("Pulse",pointer!=null && pointer.Opacity>0);
             if(pointer!=null) {
@@ -200,6 +207,162 @@ namespace DogSC {
         double lastW,lastH,lastVignette=-1;
         string wallpaperPath;
         ImageBrush wallpaper;
+        bool cropMode, cropGuides;
+        Rect cropEdit = new Rect(0,0,1,1);
+        int cropDrag;
+        Point cropDragStart;
+        Rect cropDragRect;
+        void BeginCrop() {
+            if(project==null || busy || cropMode) return;
+            Pause();
+            cropMode=true;
+            cropEdit=new Rect(project.CropX,project.CropY,project.CropW,project.CropH);
+            cropGuides=Get<UniformGrid>("Guides").IsVisible;
+            Visible("Guides",false);
+            Visible("CropBar",true);
+            Get<Border>("StatusHost").Visibility=Visibility.Collapsed;
+            var overlay=Get<Canvas>("CropOverlay");
+            overlay.Visibility=Visibility.Visible;
+            Preview();
+        }
+        void ExitCrop() {
+            if(!cropMode) return;
+            cropMode=false; cropDrag=0;
+            var overlay=Get<Canvas>("CropOverlay");
+            if(overlay.IsMouseCaptured) overlay.ReleaseMouseCapture();
+            overlay.Visibility=Visibility.Collapsed;
+            Visible("CropBar",false);
+            Visible("Guides",cropGuides);
+            Get<Border>("StatusHost").Visibility=Visibility.Visible;
+        }
+        void ApplyCrop() {
+            if(!cropMode) return;
+            var rect=cropEdit;
+            ExitCrop();
+            Remember();
+            project.CropX=Math.Max(0,Math.Min(.95,rect.X));
+            project.CropY=Math.Max(0,Math.Min(.95,rect.Y));
+            project.CropW=Math.Max(.05,Math.Min(1,rect.Width));
+            project.CropH=Math.Max(.05,Math.Min(1,rect.Height));
+            if(project.CropX+project.CropW>1) project.CropW=1-project.CropX;
+            if(project.CropY+project.CropH>1) project.CropH=1-project.CropY;
+            Update();
+            Status("裁剪已应用，可随时按 Ctrl+Z 撤销。");
+        }
+        void CancelCrop() {
+            if(!cropMode) return;
+            ExitCrop();
+            if(project!=null) Update();
+            Status("已取消裁剪。");
+        }
+        void PreviewCrop() {
+            var view=Get<Grid>("Viewport"); var stage=Get<Grid>("Stage"); var screen=Get<Grid>("Screen"); var matte=Get<Border>("Matte");
+            double k=Math.Min(view.ActualWidth/media.Width,view.ActualHeight/media.Height);
+            if(k<=0) return;
+            double w=stage.Width=media.Width*k,h=stage.Height=media.Height*k;
+            matte.Width=w; matte.Height=h; matte.CornerRadius=new CornerRadius(0); matte.Effect=null;
+            screen.Width=w; screen.Height=h; screen.Clip=null;
+            stage.Background=Brushes.Black;
+            player.RenderTransform=new MatrixTransform(k,0,0,k,0,0);
+            Get<Canvas>("Overlays").Visibility=Visibility.Collapsed;
+            Get<TextBlock>("Subtitle").Visibility=Visibility.Collapsed;
+            Get<Border>("VignetteOverlay").Visibility=Visibility.Collapsed;
+            Get<Canvas>("PointerPlane").Visibility=Visibility.Collapsed;
+            var overlay=Get<Canvas>("CropOverlay");
+            overlay.Width=w; overlay.Height=h;
+            RenderCropOverlay();
+        }
+        void AddCropRect(Canvas canvas,double x,double y,double w,double h,Brush fill) {
+            if(w<=0 || h<=0) return;
+            var rect=new System.Windows.Shapes.Rectangle { Width=w, Height=h, Fill=fill, IsHitTestVisible=false };
+            Canvas.SetLeft(rect,x); Canvas.SetTop(rect,y); canvas.Children.Add(rect);
+        }
+        void AddCropHandle(Canvas canvas,double x,double y,double size) {
+            var handle=new Border { Width=size, Height=size, Background=Brushes.White, BorderBrush=Ui.Brush("#B9812F"), BorderThickness=new Thickness(2), CornerRadius=new CornerRadius(4), IsHitTestVisible=false };
+            Canvas.SetLeft(handle,x-size/2); Canvas.SetTop(handle,y-size/2); canvas.Children.Add(handle);
+        }
+        void RenderCropOverlay() {
+            if(!cropMode) return;
+            var canvas=Get<Canvas>("CropOverlay");
+            double w=canvas.ActualWidth,h=canvas.ActualHeight;
+            if(w<=0 || h<=0) return;
+            canvas.Children.Clear();
+            double x=cropEdit.X*w,y=cropEdit.Y*h,cw=cropEdit.Width*w,ch=cropEdit.Height*h;
+            var dim=Ui.Brush("#8C000000");
+            AddCropRect(canvas,0,0,w,y,dim);
+            AddCropRect(canvas,0,y+ch,w,Math.Max(0,h-y-ch),dim);
+            AddCropRect(canvas,0,y,x,ch,dim);
+            AddCropRect(canvas,x+cw,y,Math.Max(0,w-x-cw),ch,dim);
+            var frame=new System.Windows.Shapes.Rectangle { Width=Math.Max(1,cw), Height=Math.Max(1,ch), Stroke=Brushes.White, StrokeThickness=2, Fill=Brushes.Transparent, IsHitTestVisible=false };
+            Canvas.SetLeft(frame,x); Canvas.SetTop(frame,y); canvas.Children.Add(frame);
+            for(int i=1;i<=2;i++) {
+                double vx=x+cw*i/3.0, hy=y+ch*i/3.0;
+                canvas.Children.Add(new Line { X1=vx, X2=vx, Y1=y, Y2=y+ch, Stroke=Ui.Brush("#66FFFFFF"), StrokeThickness=1, IsHitTestVisible=false });
+                canvas.Children.Add(new Line { X1=x, X2=x+cw, Y1=hy, Y2=hy, Stroke=Ui.Brush("#66FFFFFF"), StrokeThickness=1, IsHitTestVisible=false });
+            }
+            AddCropHandle(canvas,x,y,14); AddCropHandle(canvas,x+cw,y,14);
+            AddCropHandle(canvas,x+cw,y+ch,14); AddCropHandle(canvas,x,y+ch,14);
+            AddCropHandle(canvas,x+cw/2,y,8); AddCropHandle(canvas,x+cw/2,y+ch,8);
+            AddCropHandle(canvas,x,y+ch/2,8); AddCropHandle(canvas,x+cw,y+ch/2,8);
+        }
+        void BindCrop() {
+            Clicked("CropMode",()=>BeginCrop());
+            Clicked("CropApply",()=>ApplyCrop());
+            Clicked("CropCancel",()=>CancelCrop());
+            var canvas=Get<Canvas>("CropOverlay");
+            canvas.SizeChanged += (s,e)=>{ if(cropMode) RenderCropOverlay(); };
+            canvas.MouseLeftButtonDown += (s,e)=>{
+                if(!cropMode || canvas.ActualWidth<=0 || canvas.ActualHeight<=0) return;
+                var pt=e.GetPosition(canvas);
+                double u=pt.X/canvas.ActualWidth,v=pt.Y/canvas.ActualHeight;
+                double tx=18/canvas.ActualWidth,ty=18/canvas.ActualHeight;
+                double l=cropEdit.X,t=cropEdit.Y,r=l+cropEdit.Width,b=t+cropEdit.Height;
+                cropDrag=0;
+                if(Math.Abs(u-l)<=tx && Math.Abs(v-t)<=ty) cropDrag=1;
+                else if(Math.Abs(u-r)<=tx && Math.Abs(v-t)<=ty) cropDrag=2;
+                else if(Math.Abs(u-r)<=tx && Math.Abs(v-b)<=ty) cropDrag=3;
+                else if(Math.Abs(u-l)<=tx && Math.Abs(v-b)<=ty) cropDrag=4;
+                else if(u>=l && u<=r && v>=t && v<=b) cropDrag=5;
+                else cropDrag=6;
+                cropDragStart=new Point(u,v); cropDragRect=cropEdit;
+                if(cropDrag==6) { double px=Math.Min(1,Math.Max(0,u)),py=Math.Min(1,Math.Max(0,v)); cropEdit=new Rect(px,py,0,0); }
+                canvas.CaptureMouse(); e.Handled=true;
+            };
+            canvas.MouseMove += (s,e)=>{
+                if(!cropMode || !canvas.IsMouseCaptured || cropDrag==0) return;
+                if(canvas.ActualWidth<=0 || canvas.ActualHeight<=0) return;
+                var pt=e.GetPosition(canvas);
+                double u=Math.Min(1,Math.Max(0,pt.X/canvas.ActualWidth)),v=Math.Min(1,Math.Max(0,pt.Y/canvas.ActualHeight));
+                const double min=.05;
+                if(cropDrag==5) {
+                    double dx=u-cropDragStart.X,dy=v-cropDragStart.Y;
+                    double nl=Math.Min(1-cropDragRect.Width,Math.Max(0,cropDragRect.X+dx));
+                    double nt=Math.Min(1-cropDragRect.Height,Math.Max(0,cropDragRect.Y+dy));
+                    cropEdit=new Rect(nl,nt,cropDragRect.Width,cropDragRect.Height);
+                } else if(cropDrag>=1 && cropDrag<=4) {
+                    double l=cropDragRect.X,t=cropDragRect.Y,r=l+cropDragRect.Width,b=t+cropDragRect.Height;
+                    if(cropDrag==1) { l=Math.Min(r-min,Math.Max(0,u)); t=Math.Min(b-min,Math.Max(0,v)); }
+                    else if(cropDrag==2) { r=Math.Max(l+min,Math.Min(1,u)); t=Math.Min(b-min,Math.Max(0,v)); }
+                    else if(cropDrag==3) { r=Math.Max(l+min,Math.Min(1,u)); b=Math.Max(t+min,Math.Min(1,v)); }
+                    else { l=Math.Min(r-min,Math.Max(0,u)); b=Math.Max(t+min,Math.Min(1,v)); }
+                    cropEdit=new Rect(l,t,Math.Max(min,r-l),Math.Max(min,b-t));
+                } else if(cropDrag==6) {
+                    double x0=Math.Min(cropDragStart.X,u),y0=Math.Min(cropDragStart.Y,v);
+                    double x1=Math.Max(cropDragStart.X,u),y1=Math.Max(cropDragStart.Y,v);
+                    if(x1-x0<min) x1=Math.Min(1,x0+min);
+                    if(y1-y0<min) y1=Math.Min(1,y0+min);
+                    if(x1-x0<min) x0=Math.Max(0,x1-min);
+                    if(y1-y0<min) y0=Math.Max(0,y1-min);
+                    cropEdit=new Rect(x0,y0,Math.Max(min,x1-x0),Math.Max(min,y1-y0));
+                }
+                RenderCropOverlay();
+            };
+            canvas.MouseLeftButtonUp += (s,e)=>{
+                if(canvas.IsMouseCaptured) canvas.ReleaseMouseCapture();
+                cropDrag=0;
+            };
+            canvas.LostMouseCapture += (s,e)=>{ cropDrag=0; };
+        }
         void FocusView() {
             focused=!focused;
             foreach(var id in new[]{"Library","Inspector","CutPanel","Rail"}) Visible(id,!focused);

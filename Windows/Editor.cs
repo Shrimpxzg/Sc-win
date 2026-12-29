@@ -184,7 +184,7 @@ namespace DogSC {
         }
 
         void Load(Media source,Project edit) {
-            Pause(); clipboardClip=null; player.Close();
+            Pause(); if(cropMode) ExitCrop(); clipboardClip=null; player.Close();
             media=source; project=edit; history.Clear(); redo.Clear(); tab=edit.Captions.Count>0?2:0; selection=null; chosen=null;
             if(focused) FocusView();
             Visible("Library",true); dirty=false; position=0; active=0;
