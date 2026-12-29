@@ -355,6 +355,24 @@ namespace DogSC {
             } catch (OperationCanceledException) {
                 Assert(Math.Abs(Media.Probe(exact).Duration-2)<.001,"cancel preserves existing destination");
             }
+              var original=File.ReadAllBytes(exact);
+              using(var during=new CancellationTokenSource()) {
+                  try {
+                      video.Export(reopened,exact,false,false,during.Token,t=>during.Cancel());
+                      throw new Exception("Expected cancellation during encoding");
+                  } catch(OperationCanceledException) {
+                      Assert(original.SequenceEqual(File.ReadAllBytes(exact)) && !Directory.EnumerateFiles(dir,"frames.mp4.*.tmp.mp4").Any(),
+                          "cancelling a running encode keeps the destination and removes partial output");
+                  }
+              }
+              var missing=new Media{Width=video.Width,Height=video.Height,Duration=video.Duration,PathName=Path.Combine(dir,"missing-input.mp4")};
+              try {
+                  missing.Export(reopened,exact,false,false,CancellationToken.None,null);
+                  throw new Exception("Expected an encoding failure");
+              } catch(IOException) {
+                  Assert(original.SequenceEqual(File.ReadAllBytes(exact)) && !Directory.EnumerateFiles(dir,"frames.mp4.*.tmp.mp4").Any(),
+                      "failed encode keeps the destination and removes partial output");
+              }
             reopened.Mute=true;
             reopened.Follow=false;
             reopened.Captions.Clear();

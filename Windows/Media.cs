@@ -57,25 +57,59 @@ namespace DogSC {
             public StreamInfo[] streams {get;set;}
             public StreamInfo format {get;set;}
         }
-        public static Media Probe(string file) {
-            var info = Tool("ffprobe","-v error -protocol_whitelist file -show_entries stream=codec_type,width,height,duration,avg_frame_rate:format=duration -of json "+Q(file), Path.GetDirectoryName(file));
+        const string ProbeFields="stream=codec_type,width,height,duration,avg_frame_rate:format=duration";
+        static Process StartProbe(string file,bool deferred) {
+            string fields=deferred ? "-/show_entries pipe:0" : "-show_entries "+ProbeFields;
+            var info = Tool("ffprobe","-v error -protocol_whitelist file "+fields+" -of json "+Q(file), Path.GetDirectoryName(file));
+            info.RedirectStandardInput = deferred;
             info.RedirectStandardOutput = true;
-            using (var child = Process.Start(info)) {
-                var error = child.StandardError.ReadToEndAsync();
-                string data = child.StandardOutput.ReadToEnd();
-                child.WaitForExit();
-                if (child.ExitCode != 0) throw new IOException("视频读取失败\n"+error.Result);
-                var probe = Project.Json().Deserialize<ProbeInfo>(data);
-                var v = probe.streams.FirstOrDefault(s => s.codec_type=="video");
-                double duration;
-                if (v == null || v.width < 16 || v.height < 16 ||
-                    !double.TryParse(v.duration ?? probe.format.duration, NumberStyles.Float, CultureInfo.InvariantCulture, out duration) || !(duration > 0))
-                    throw new IOException("未找到可用的视频轨道。");
-                string[] rate = (v.avg_frame_rate ?? "0/1").Split('/');
-                double fps = double.Parse(rate[0],CultureInfo.InvariantCulture)/double.Parse(rate[1],CultureInfo.InvariantCulture);
-                return new Media { Width = v.width, Height = v.height, Duration = duration, PathName = file, Rate = fps,
-                    Audio = probe.streams.Any(s => s.codec_type=="audio") };
+            return Process.Start(info);
+        }
+        public static Media Probe(string file) {
+            using(var child=StartProbe(file,false)) return ReadProbe(child,file);
+        }
+        static Media ReadProbe(Process child,string file) {
+            var error = child.StandardError.ReadToEndAsync();
+            string data = child.StandardOutput.ReadToEnd();
+            child.WaitForExit();
+            if (child.ExitCode != 0) throw new IOException("视频读取失败\n"+error.Result);
+            var probe = Project.Json().Deserialize<ProbeInfo>(data);
+            var v = probe.streams.FirstOrDefault(s => s.codec_type=="video");
+            double duration;
+            if (v == null || v.width < 16 || v.height < 16 ||
+                !double.TryParse(v.duration ?? probe.format.duration, NumberStyles.Float, CultureInfo.InvariantCulture, out duration) || !(duration > 0))
+                throw new IOException("未找到可用的视频轨道。");
+            string[] rate = (v.avg_frame_rate ?? "0/1").Split('/');
+            double fps = double.Parse(rate[0],CultureInfo.InvariantCulture)/double.Parse(rate[1],CultureInfo.InvariantCulture);
+            return new Media { Width = v.width, Height = v.height, Duration = duration, PathName = file, Rate = fps,
+                Audio = probe.streams.Any(s => s.codec_type=="audio") };
+        }
+
+        static volatile bool useSerialProbe;
+        static Media EncodeVideo(string args,string dir,string part,CancellationToken cancel,Action<double> progress) {
+            // Let ffprobe load while FFmpeg encodes. It waits for the option value
+            // on stdin before opening the MP4, which must be finalized first.
+            using(var check=useSerialProbe ? null : StartProbe(part,true)) {
+                try {
+                    Run(args,dir,cancel,progress);
+                    if(check!=null && !check.HasExited) {
+                        try {
+                            using(var input=check.StandardInput) input.Write(ProbeFields);
+                            return ReadProbe(check,part);
+                        } catch(IOException) { } // Retry with ordinary arguments below.
+                    }
+                } finally {
+                    if(check!=null && !check.HasExited) {
+                        try { check.Kill(); } catch(InvalidOperationException) { }
+                        check.WaitForExit();
+                    }
+                }
             }
+            // Older ffprobe builds may reject -/show_entries. Only remember the
+            // fallback if the same file passed the standard probe.
+            var result=Probe(part);
+            useSerialProbe=true;
+            return result;
         }
 
         // Convert imported media to a self-contained WPF-compatible project, leaving the source untouched.
@@ -148,9 +182,9 @@ namespace DogSC {
                     string options=audioOnly ? "" : HardwareArgs(hevc,encoder) ??
                         ((hevc ? "-c:v libx265 -x265-params pools=4 -tag:v hvc1 -crf 22 " : "-c:v libx264 -threads 4 -crf 18 ")+"-preset veryfast -pix_fmt yuv420p ");
                     try {
-                        Run(args+options+tail,dir,cancel,progress);
-                        if(!audioOnly) {
-                            var result=Probe(part);
+                        if(audioOnly) Run(args+options+tail,dir,cancel,progress);
+                        else {
+                            var result=EncodeVideo(args+options+tail,dir,part,cancel,progress);
                             if(Math.Abs(result.Duration-p.Duration)>.15 || result.Audio!=pipeline.Audio ||
                                 result.Width!=pipeline.Canvas.W || result.Height!=pipeline.Canvas.H)
                                 throw new IOException("导出检查未通过，请检查素材或剪辑区间。");
