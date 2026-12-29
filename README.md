@@ -1,5 +1,7 @@
 # DogSC Windows
 
+协作开发请看 [待实现功能与认领清单](待实现功能.md)，已实现行为和验证范围见 [交互核对](Windows/交互核对.md)。
+
 DogSC 的 Windows 原生移植版，基于 [laogou717/dogsc](https://github.com/laogou717/dogsc) v0.4.3（`f57b469`）开发，使用 C# / WPF / .NET Framework 4.8 / FFmpeg / NAudio 实现录制、剪辑与导出。
 
 界面参考社区 Electron 版 `0.1.2-win.1` 的视觉风格重新设计：浅灰底色、白色圆角卡片、琥珀色强调、阿里巴巴普惠体、统一的线性矢量图标，包含横向悬浮录制条、带悬浮工具栏与属性面板的编辑器、圆角时间线和导出设置对话框。
