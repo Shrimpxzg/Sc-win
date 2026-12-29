@@ -107,6 +107,7 @@ namespace DogSC {
             }
             // Older ffprobe builds may reject -/show_entries. Only remember the
             // fallback if the same file passed the standard probe.
+            cancel.ThrowIfCancellationRequested();
             var result=Probe(part);
             useSerialProbe=true;
             return result;
