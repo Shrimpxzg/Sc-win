@@ -57,7 +57,9 @@ namespace DogSC {
         }
         async void FinishPart(bool pause) {
             if(busy || !Recording) return;
+            bool closing=stopRequested;
             var current=recorder;
+            Get<Button>("Discard").IsEnabled=false;
             Wait("正在保存录屏…");
             Visible("Busy",false);
             Get<Button>("Stop").IsEnabled=Get<Button>("Hold").IsEnabled=Get<Button>("AddMark").IsEnabled=false;
@@ -75,7 +77,8 @@ namespace DogSC {
             finally {
                 if(current!=null) current.Dispose();
                 recorder=null;
-                if(stopRequested) { pause=false; stopRequested=false; }
+                if(stopRequested) { closing=true; pause=false; stopRequested=false; }
+                Get<Button>("Discard").IsEnabled=true;
                 Get<Button>("Stop").IsEnabled=Get<Button>("Hold").IsEnabled=true;
                 Get<Button>("AddMark").IsEnabled=!pause;
                 Wait(null);
@@ -89,9 +92,16 @@ namespace DogSC {
             firstSource=null;firstEdit=null;capturePart=null;
             Ui.SetIcon(Get<Button>("Hold"),"pause",18,"#1D1D1F"); Get<Button>("Hold").ToolTip="暂停录制";
             Bar(false);
-            if(src!=null) Load(src,p);
-            if(recordingWarning.Length>0) Error(new IOException(recordingWarning));
-            recordingWarning="";
+            string warning=recordingWarning.Trim(); recordingWarning="";
+            bool discard=discardRequested; discardRequested=false;
+            if(discard && src!=null && warning.Length==0) {
+                try {
+                    RecycleProject(root,Path.GetDirectoryName(src.PathName));
+                    Compact(); return;
+                } catch(Exception ex) { warning="放弃失败，已保留工程。"+ex.Message; }
+            }
+            if(closing && src!=null && warning.Length==0) Load(src,p);
+            else ShowFinished(src,p,warning);
         }
     }
 }

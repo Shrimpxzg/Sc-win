@@ -110,6 +110,7 @@ namespace DogSC {
             hwnd = new WindowInteropHelper(win).EnsureHandle();
             HwndSource.FromHwnd(hwnd).AddHook(HotKey);
             statusTimer.Tick+=(s,e)=>{ statusTimer.Stop(); Visible("StatusHost",false); };
+            saveDelay.Tick+=(s,e)=>AutoSave();
             LoadSettings();
             win.PreviewKeyDown += (s,e) => { if(settingsOpen && e.Key==Key.Escape) { CloseSettings(); e.Handled=true; } };
             Get<ComboBox>("Sources").SelectionChanged += (s,e) => {
@@ -135,6 +136,7 @@ namespace DogSC {
             Clicked("Open",ShowLibrary); Clicked("SetupOpen",Open);
             Get<TextBlock>("Title").MouseLeftButtonDown+=(s,e)=>RenameProject();
             Clicked("Start",Start); Clicked("Stop",Stop); Clicked("Hold",Hold); Clicked("AddMark",AddMark);
+            BindCompletion();
             Clicked("CamPreview",PreviewCamera);
             Clicked("New",delegate { if (Save()) Setup(); });
             Clicked("Cancel",delegate { if (export != null) export.Cancel(); });
@@ -151,7 +153,7 @@ namespace DogSC {
             };
             win.Closed += (s,e) => { exiting=true; quickWin.Close(); };
             timer.Tick += (s,e) => {
-                if (recorder != null && !busy) {
+                if (recorder != null && !busy && !confirmingDiscard) {
                     Text("RecTime",ShortTime(recorder.Time+(firstEdit==null?0:firstEdit.Duration)));
                     if (recorder.Exited) Stop();
                 } else if (playing) Tick();
@@ -242,7 +244,7 @@ namespace DogSC {
 
         IntPtr HotKey(IntPtr h,int msg,IntPtr key,IntPtr data,ref bool handled) {
             if (msg==0x312 && Recording && !busy) {
-                if (key.ToInt32()==1) Stop();
+                if (key.ToInt32()==1 && !confirmingDiscard) Stop();
                 if (key.ToInt32()==2) AddMark();
                 handled=true;
             }
@@ -256,9 +258,11 @@ namespace DogSC {
         void Bar(bool on) {
             Visible("Quick",false); Visible("Bar",on);
             if (on) {
+                Visible("RecordingControls",true); Visible("DoneControls",false);
+                Get<Button>("LiveNotes").IsEnabled=memoExcluded || memo==null;
                 if(memo!=null && !memoExcluded)memo.Hide();
                 win.Hide();
-                quickWin.Width=560; quickWin.Height=112;
+                quickWin.Width=Math.Min(720,SystemParameters.WorkArea.Width); quickWin.Height=112;
                 quickWin.Top=SystemParameters.WorkArea.Top+18;
                 quickWin.Left=SystemParameters.WorkArea.Left+(SystemParameters.WorkArea.Width-quickWin.Width)/2;
                 quickWin.ShowInTaskbar=true;

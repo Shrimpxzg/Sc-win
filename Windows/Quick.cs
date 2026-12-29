@@ -128,6 +128,11 @@ namespace DogSC {
             });
             KeyEventHandler keys = (s, e) => {
                 if (busy || settingsOpen || project != null || Keyboard.FocusedElement is TextBox) return;
+                if(Get<FrameworkElement>("DoneControls").IsVisible) {
+                    if(e.Key==Key.Enter && finishedSource!=null) EditFinished();
+                    else if(e.Key==Key.Escape) Again();
+                    e.Handled=true; return;
+                }
                 if(!Recording && Keyboard.Modifiers==ModifierKeys.Control && e.Key==Key.O) { e.Handled=true; Open(); return; }
                 if (e.Key == Key.Enter) { e.Handled = true; if (Recording) Stop(); else Start(); }
                 else if (e.Key == Key.Space && Recording) { e.Handled = true; Hold(); }

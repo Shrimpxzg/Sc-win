@@ -215,9 +215,10 @@ namespace DogSC {
             return copy;
         }
 
-        public void Save(string file) {
+        public void Save(string file) { WriteSnapshot(file,Json().Serialize(this)); }
+        internal static void WriteSnapshot(string file,string snapshot) {
             string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temp, Json().Serialize(this), new UTF8Encoding(false));
+            File.WriteAllText(temp, snapshot, new UTF8Encoding(false));
             if (File.Exists(file)) File.Replace(temp, file, null);
             else File.Move(temp, file);
         }

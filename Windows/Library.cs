@@ -113,11 +113,23 @@ namespace DogSC {
                         button.Click+=(sender,args)=>select(path);
                         var menu=NewMenu(button);
                         MenuRow(menu,"在文件夹中显示",false,()=>Process.Start("explorer.exe",Media.Q(directory.FullName)));
+                        bool editing=media!=null && SamePath(Folder,directory.FullName);
+                        MenuRow(menu,editing?"正在编辑，关闭工程后可回收":"移到回收站",false,editing?null:(Action)(()=>{
+                            if(!confirmRecycle(dialog,"把「"+heading.Text+"」和此文件夹内全部素材移到回收站？\n"+directory.FullName)) return;
+                            try {
+                                RecycleProject(folder,directory.FullName,dialog);
+                                cards.Children.Remove(button);
+                                label.Text=cards.Children.Count==0?"还没有项目":"项目库  ·  "+cards.Children.Count;
+                            } catch(Exception ex) {
+                                MessageBox.Show(dialog,ex.Message,"未移入回收站",MessageBoxButton.OK,MessageBoxImage.Warning);
+                            }
+                        }));
                         button.ContextMenu=menu;
                         cards.Children.Add(button);
                     }
-                    foreach(Button button in cards.Children) {
+                    foreach(var button in cards.Children.OfType<Button>().ToArray()) {
                         if(!dialog.IsVisible) break;
+                        if(!cards.Children.Contains(button)) continue;
                         string path=(string)button.Tag;
                         var stack=(StackPanel)button.Content;
                         try {

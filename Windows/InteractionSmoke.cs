@@ -72,6 +72,32 @@ namespace DogSC {
             edit.Clips.Add(new Clip(0,2)); edit.Clips.Add(new Clip(2,5));
             edit.Marks.Add(.65);
             Load(Media.Probe(file),edit); Pump(200);
+            Remember(); project.DisplayName="first"; Pump(300);
+            ScheduleSave(); project.DisplayName="latest"; Pump(300);
+            Assert(dirty && !System.IO.File.Exists(EditPath),"autosave waits for 500 ms of inactivity");
+            for(int k=0;k<60 && dirty;k++) Pump(50);
+            Assert(!dirty && Project.Load(System.IO.File.ReadAllText(EditPath),5).DisplayName=="latest","autosave persists newest edit without manual save");
+            Undo();
+            for(int k=0;k<60 && dirty;k++) Pump(50);
+            Assert(!dirty && string.IsNullOrEmpty(Project.Load(System.IO.File.ReadAllText(EditPath),5).DisplayName),"undo schedules autosave");
+            Redo(); AutoSave();
+            Remember(); project.DisplayName="manual";
+            Assert(Save(),"manual save joins outstanding autosave"); Pump(80);
+            Assert(!dirty && Project.Load(System.IO.File.ReadAllText(EditPath),5).DisplayName=="manual","late autosave cannot replace manual save");
+            using(var locked=System.IO.File.Open(EditPath,System.IO.FileMode.Open,System.IO.FileAccess.Read,System.IO.FileShare.Read)) {
+                Remember(); project.DisplayName="retry"; AutoSave();
+                for(int k=0;k<60 && pendingWrite!=null;k++) Pump(50);
+                Assert(dirty && Get<TextBlock>("SaveState").Text.Contains("失败"),"locked project reports failed autosave and remains dirty");
+            }
+            Assert(Save() && Project.Load(System.IO.File.ReadAllText(EditPath),5).DisplayName=="retry","manual retry after unlocking persists edits");
+            bool protectedOpen=false,protectedRoot=false;
+            var priorRecycle=recycleFolder;
+            string recycledPath=null;
+            recycleFolder=(directory,owner)=>recycledPath=directory;
+            try { RecycleProject(root,folder); } catch(System.IO.IOException) { protectedOpen=true; }
+            try { RecycleProject(dir,folder); } catch(System.IO.IOException) { protectedRoot=true; }
+            Assert(protectedOpen && protectedRoot && recycledPath==null,"library guards open project and directories outside save root");
+            recycleFolder=priorRecycle;
             Press("Next"); Assert(Math.Abs(position-.65)<.001,"next edit stops at marker");
             Press("Next"); Press("Prev"); Assert(Math.Abs(position-.65)<.001,"previous edit from split returns to marker");
             var flag=timeline.Children.OfType<System.Windows.Shapes.Path>().First(x=>x.ToolTip!=null);
@@ -119,6 +145,26 @@ namespace DogSC {
             RenameProject();
             Assert(Project.Load(System.IO.File.ReadAllText(EditPath),5).DisplayName=="测试名称" && System.IO.File.Exists(file),"rename saved without moving footage");
             Setup(); quickWin.Left=-12000;
+            var priorConfirm=confirmRecycle;
+            recycleFolder=(target,owner)=>recycledPath=target;
+            confirmRecycle=(owner,message)=>false;
+            bool cancelled=false,removed=false;
+            win.Dispatcher.BeginInvoke(new Action(()=>{
+                var dialog=Application.Current.Windows.OfType<Window>().First(w=>w.Title=="项目库");
+                try {
+                    var cards=(WrapPanel)((ScrollViewer)((DockPanel)dialog.Content).Children[1]).Content;
+                    for(int k=0;k<80 && cards.Children.Count==0;k++) Pump(25);
+                    var row=(MenuItem)((Button)cards.Children[0]).ContextMenu.Items[1];
+                    row.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    cancelled=cards.Children.Count==1 && recycledPath==null;
+                    confirmRecycle=(owner,message)=>true;
+                    row.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    removed=cards.Children.Count==0 && recycledPath==folder;
+                } finally { dialog.Close(); }
+            }),DispatcherPriority.ApplicationIdle);
+            Press("QuickOpen");
+            confirmRecycle=priorConfirm; recycleFolder=priorRecycle;
+            Assert(cancelled && removed && System.IO.File.Exists(file),"project menu cancel and simulated recycle refresh only selected card");
             bool hasCover=false;
             win.Dispatcher.BeginInvoke(new Action(()=>{
                 var dialog=Application.Current.Windows.OfType<Window>().First(w=>w.Title=="项目库");

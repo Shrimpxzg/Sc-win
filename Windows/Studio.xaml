@@ -1440,13 +1440,25 @@
     <Border x:Name="Bar" Visibility="Collapsed" Background="Transparent" Padding="12">
       <Border Height="88" CornerRadius="26" Background="#FAFAF9" BorderBrush="#12000000" BorderThickness="1">
         <Border.Effect><DropShadowEffect BlurRadius="26" ShadowDepth="6" Direction="270" Opacity="0.22" Color="#000000"/></Border.Effect>
-        <DockPanel Margin="20,0,16,0" VerticalAlignment="Center">
+        <Grid>
+        <DockPanel x:Name="DoneControls" Visibility="Collapsed" Margin="20,0,16,0" VerticalAlignment="Center">
+          <Button x:Name="EditFinished" DockPanel.Dock="Right" Style="{StaticResource BtnPrimary}" Content="进入编辑" Height="42" Margin="8,0,0,0"/>
+          <Button x:Name="Again" DockPanel.Dock="Right" Style="{StaticResource BtnSoft}" Content="继续录制" Height="42" Margin="8,0,0,0"/>
+          <Button x:Name="RevealFinished" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Content="在文件夹中显示"/>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock x:Name="DoneTitle" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="DoneDetail" FontSize="12" Margin="0,6,0,0" TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+        </DockPanel>
+        <DockPanel x:Name="RecordingControls" Margin="20,0,16,0" VerticalAlignment="Center">
           <Button x:Name="Stop" DockPanel.Dock="Right" Style="{StaticResource BtnPrimary}" Height="44" Padding="16,0,18,0" ToolTip="结束录制 Ctrl+Alt+R">
             <StackPanel Orientation="Horizontal">
               <Viewbox Width="13" Height="13"><Canvas Width="24" Height="24"><Path Style="{StaticResource IcoFill}" Data="{StaticResource G_Stop}"/></Canvas></Viewbox>
               <TextBlock Text="停止" Margin="7,0,0,0" VerticalAlignment="Center"/>
             </StackPanel>
           </Button>
+          <Button x:Name="Discard" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Foreground="#BE332C" Content="放弃" Margin="0,0,6,0"/>
+          <Button x:Name="LiveNotes" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Content="提词器"/>
           <Button x:Name="Hold" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Width="38" Height="38" Padding="0" Margin="0,0,6,0" ToolTip="暂停录制">
             <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Path Style="{StaticResource Ico}" StrokeThickness="2.6" Data="M8,5.5 V18.5 M16,5.5 V18.5"/></Canvas></Viewbox>
           </Button>
@@ -1463,6 +1475,7 @@
           </StackPanel>
           <TextBlock x:Name="BarStatus" Text="正在录制" FontSize="12" Foreground="#8A8B90" VerticalAlignment="Center" Margin="16,0,0,0"/>
         </DockPanel>
+        </Grid>
       </Border>
     </Border>
 

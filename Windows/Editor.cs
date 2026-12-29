@@ -96,7 +96,7 @@ namespace DogSC {
                 slider.PreviewMouseLeftButtonDown += (s,e) => begun=false;
                 slider.ValueChanged += (s,e) => {
                     if(syncing || project==null) return;
-                    if(!begun) { Remember(); begun=true; }
+                    if(!begun) { Remember(); begun=true; } else ScheduleSave();
                     set(e.NewValue); Update();
                 };
                 slider.LostMouseCapture += (s,e) => { begun=false; };
@@ -179,6 +179,7 @@ namespace DogSC {
             ResetLayers(); ResetPreviews();
             media=source; project=edit; history.Clear(); redo.Clear(); tab=edit.Captions.Count>0?2:0; selection=null; chosen=null;
             if(focused) FocusView();
+            saveDelay.Stop(); saveRevision++;
             Visible("Library",true); dirty=false; position=0; active=0;
             pointers=new PointerTrack(Folder);
             activityTimes=pointers.MoveTimes();
@@ -215,8 +216,7 @@ namespace DogSC {
             redo.Clear(); history.Add(Project.Json().Serialize(project));
             Get<Button>("Undo").IsEnabled=true; Get<Button>("Redo").IsEnabled=false;
             if (history.Count>50) history.RemoveAt(0);
-            dirty=true;
-            Text("SaveState",Loc.T("未保存 · Ctrl+S"));
+            ScheduleSave();
         }
         void Undo() {
             if (history.Count==0) return;
@@ -224,12 +224,17 @@ namespace DogSC {
             redo.Push(Project.Json().Serialize(project)); selection=null; chosen=null;
             project=Project.Load(history.Last(),media.Duration);
             history.RemoveAt(history.Count-1);
-            dirty=true;
-            Text("SaveState",Loc.T("未保存 · Ctrl+S"));
+            ScheduleSave();
             Update(); Status("已撤销上一步。");
         }
         bool Save() {
             if (project==null) return true;
+            saveDelay.Stop();
+            saveRevision++;
+            if(pendingWrite!=null) {
+                try { pendingWrite.GetAwaiter().GetResult(); } catch(Exception) { dirty=true; }
+                pendingWrite=null;
+            }
             if (!dirty) { Status("工程已保存  "+EditPath); return true; }
             try {
                 project.Save(EditPath);

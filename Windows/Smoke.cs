@@ -161,6 +161,8 @@ namespace DogSC {
                 Assert(firstEdit!=null && recorder==null && firstEdit.Marks.Count==1,"pause closes capture and saves first take");
                 Pump(250);Hold();Pump(1050);Stop();
                 for(int k=0;k<100 && busy;k++)Pump(80);
+                Assert(finishedSource!=null && Get<FrameworkElement>("DoneControls").IsVisible && finishedProject.Marks.Count==1,"stop shows recording result with marks");
+                Press("EditFinished");
                 Assert(project.Clips.Count==2 && project.Assets.Count==1 && !Recording && File.Exists(Path.Combine(Folder,project.Assets[0].File)),"resume and append second recording");
                 Bar(true);
                 recorder=new Recorder(Directory.CreateDirectory(Path.Combine(dir,"关闭")).FullName,r.Resolve(),30,r.Window);
@@ -176,6 +178,32 @@ namespace DogSC {
                 Assert(firstEdit!=null && recorder==null,"paused take ready to close");
                 quickWin.Close(); Pump(180);
                 Assert(!busy && !Recording && win.IsVisible && Path.GetFileName(Folder)=="暂停关闭","paused toolbar close reopens saved take");
+                var oldRecycle=recycleFolder; var oldConfirm=confirmRecycle; var oldRoot=root;
+                root=dir;
+                string recycled=null;
+                recycleFolder=(folder,owner)=>recycled=folder;
+                confirmRecycle=(owner,message)=>false;
+                string discardDir=Directory.CreateDirectory(Path.Combine(dir,"discard")).FullName;
+                Bar(true);
+                recorder=new Recorder(discardDir,r.Resolve(),30,r.Window);
+                recorder.Start(false,false,false,false,hwnd); Pump(1050);
+                Press("Discard");
+                Assert(Recording && recycled==null && !busy,"cancel discard keeps session recording");
+                Hold(); for(int k=0;k<100 && busy;k++) Pump(80);
+                confirmRecycle=(owner,message)=>true;
+                Press("Discard"); Pump(150);
+                Assert(!Recording && recycled==discardDir && Get<FrameworkElement>("Quick").IsVisible,"discard paused session routes only its project to simulated recycle");
+                recycleFolder=(folder,owner)=>{throw new IOException("模拟回收失败");};
+                firstSource=Media.Probe(Path.Combine(discardDir,"screen.mp4"));
+                firstEdit=Project.Load(File.ReadAllText(Path.Combine(discardDir,"edit.dogscwin")),firstSource.Duration);
+                Bar(true); Press("Discard");
+                Assert(finishedSource!=null && File.Exists(finishedSource.PathName) && Get<System.Windows.Controls.TextBlock>("DoneDetail").Text.Contains("模拟回收失败"),"failed recycle keeps saved take and shows recovery action");
+                Press("Again");
+                recycleFolder=oldRecycle; confirmRecycle=oldConfirm; root=oldRoot;
+                ShowFinished(media,project,"模拟轨道警告");
+                Assert(Get<System.Windows.Controls.TextBlock>("DoneDetail").Text.Contains("警告"),"recording result surfaces warning");
+                Press("Again");
+                Assert(Get<FrameworkElement>("Quick").IsVisible && !Recording && recent==media,"again returns to idle and retains recent project");
             }
             string source=Path.Combine(dir,"sample.mp4");
             Media.Run("-f lavfi -i testsrc2=size=640x360:rate=30:duration=5 -f lavfi -i sine=frequency=330:duration=5 -c:v libx264 -threads 2 -c:a aac sample.mp4",dir);
@@ -195,6 +223,7 @@ namespace DogSC {
                 Stop();
                 for (int attempt=0;attempt<80 && busy;attempt++) Pump(100);
                 sample.Hide();
+                Snapshot(quickWin,"done.png"); Press("EditFinished");
                 Assert(!busy && media != null && media.Audio && media.Duration>1 && media.Rate>59 && project.Marks.Count==1,
                     "60 FPS toolbar stop, two synthetic audio inputs, mark, reopen editor");
             }

@@ -114,7 +114,7 @@ namespace DogSC {
         void Redo() {
             if(redo.Count==0) return;
             Pause(); history.Add(Project.Json().Serialize(project));
-            project=Project.Load(redo.Pop(),media.Duration); dirty=true;
+            project=Project.Load(redo.Pop(),media.Duration); ScheduleSave();
             selection=null; chosen=null; Update(); Status("已重做。");
         }
         void MoveClip(int delta) {
@@ -170,7 +170,7 @@ namespace DogSC {
             bool begun=false;
             slider.PreviewMouseLeftButtonDown+=(s,e)=>begun=false;
             slider.ValueChanged+=(s,e)=>{
-                if(!begun) { Remember(); begun=true; }
+                if(!begun) { Remember(); begun=true; } else ScheduleSave();
                 text.Text=e.NewValue.ToString("0.##"); apply(e.NewValue);
                 if(tab==4 && selectedShot!=null) {
                     camera=new AutoZoom(project,activityTimes);
@@ -185,7 +185,7 @@ namespace DogSC {
             Label(props,title);
             var input=new TextBox {Text=value,TextWrapping=TextWrapping.Wrap,MinHeight=34,AcceptsReturn=false,Margin=new Thickness(0,0,0,6)};
             bool changed=false;
-            input.TextChanged+=(s,e)=>{ if(!changed) Remember(); changed=true; setter(input.Text); Preview(); };
+            input.TextChanged+=(s,e)=>{ if(!changed) Remember(); else ScheduleSave(); changed=true; setter(input.Text); Preview(); };
             input.LostKeyboardFocus+=(s,e)=>{if(changed) {changed=false; DrawTimeline(); RefreshList();}};
             input.KeyDown+=(s,e)=>{ if(e.Key==Key.Enter){ Keyboard.ClearFocus(); e.Handled=true; }};
             props.Children.Add(input);
